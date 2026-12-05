@@ -660,7 +660,6 @@ export const CHAIN_CONF: {
   },
   [Chains.AVAX]: {
     borrowables: [
-      web3Inst.utils.toChecksumAddress('0xcaafc9fa9b269682daa4c23791c0956bfeea6cd1'),
       web3Inst.utils.toChecksumAddress('0x715944d28cf27ba19ae1a6302360b71ef202a9aa'),
       web3Inst.utils.toChecksumAddress('0x2508827cb683e92d0e569627efc68454a7dcc4a8'),
       web3Inst.utils.toChecksumAddress('0x383646da9c7f625e96b7fb8d495d63410691e57d'),
