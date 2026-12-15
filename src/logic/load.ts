@@ -52,6 +52,27 @@ import { parseMorphoCall1Data, processMorphoRewardsAndPools } from './processMor
 import { parseRevertCall1Data, processRevertPools } from './processRevert'
 import { parseSparkCall1Data, processSparkPools } from './processSpark'
 
+const nativeAssets: Partial<Record<Chains, ASSETS>> = {
+  [Chains.SONIC]: ASSETS.SONIC,
+  [Chains.AVAX]: ASSETS.AVAX,
+  [Chains.GNOSIS]: ASSETS.XDAI,
+}
+
+function emptyAssetStats() {
+  return {
+    oldUserSupplied: 0,
+    newUserSupplied: 0,
+    newUserSuppliedUsd: 0,
+    oldDailyEarnings: 0,
+    oldDailyEarningsUsd: 0,
+    newDailyEarnings: 0,
+    maxDailyEarnings: 0,
+    maxDailyEarningsUsd: 0,
+    currentAPR: 0,
+    maxAPR: 0,
+  }
+}
+
 export default async function load(users: string[], onChainDone?: (chain: Chains) => void) {
   await waitForPrices()
   const ctx = createLoadContext()
@@ -218,12 +239,10 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
 
     // === Build call2: collaterals, compound borrow rates, AAVE reserve data ===
     const collateralMap: { [c: string]: string[] } = {}
-    const underlyings: { [u: string]: true } = {}
     const borrowableToUnderlying: { [b: string]: string } = {}
     const calls2: Call[] = []
     conf.borrowables.forEach((b, i) => {
       borrowableToUnderlying[b] = call1Data[callsPerBor * i + 1]
-      underlyings[call1Data[callsPerBor * i + 1]] = true
       const collateral = call1Data[callsPerBor * i]
       if (collateralMap[collateral]) {
         collateralMap[collateral].push(b)
@@ -520,15 +539,14 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
       )
     }
 
-    users.forEach((u) => {
-      calls4.push(getCurrentEthCallProvider(chain).getEthBalance(u))
-    })
-
-    Object.keys(underlyings).forEach((a) => {
-      users.forEach((u) => {
-        calls4.push(new Contract(a, borrowableAbi).balanceOf(u))
-      })
-    })
+    // Keep one group per address, even when multiple tokens share a symbol.
+    const idleAssets = [nativeAssets[chain] ?? ASSETS.ETH]
+    for (const user of users) calls4.push(getCurrentEthCallProvider(chain).getEthBalance(user))
+    for (const [address, asset] of Object.entries(conf.assets)) {
+      idleAssets.push(asset)
+      const token = new Contract(address, borrowableAbi)
+      for (const user of users) calls4.push(token.balanceOf(user))
+    }
 
     console.log('calling call4', chain)
     console.log(calls4)
@@ -580,36 +598,14 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
     console.log(vaultBalanceAfterReinvestByVault)
 
     // === Process idle balances ===
-    const idleBalances = dataFromCall4.slice(cursor)
-
-    for (let i = 0; i <= Object.keys(underlyings).length; i++) {
-      if (i !== 0 && !conf.assets[Object.keys(underlyings)[i - 1]]) {
-        throw new Error(`${chain} unknown underlying ${Object.keys(underlyings)[i - 1]}`)
-      }
-      let asset
-
-      if (i === 0) {
-        switch (chain) {
-          case Chains.SONIC:
-            asset = ASSETS.SONIC
-            break
-          case Chains.AVAX:
-            asset = ASSETS.AVAX
-            break
-          case Chains.GNOSIS:
-            asset = ASSETS.XDAI
-            break
-          default:
-            asset = ASSETS.ETH
-            break
-        }
-      } else {
-        asset = conf.assets[Object.keys(underlyings)[i - 1]]
-      }
+    for (const asset of idleAssets) {
       const div = getDiv(asset)
-      let j = 0
       for (const user of users) {
-        const bn = idleBalances[i * users.length + j]
+        const bn = dataFromCall4[cursor++]
+        if (bn == null) {
+          console.warn(`${chain} failed to read idle ${asset} balance for ${user}`)
+          continue
+        }
         accumulateDeposit(ctx.idleBalancesByAsset, [asset], bn, div, asset)
         accumulateDeposit(ctx.idleBalancesByChain, [chain, asset], bn, div, asset)
         if (bn > 0n) {
@@ -619,7 +615,6 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
           accumulateUsd(ctx.idleBalancesByUser, [user], usd)
           accumulateUsd(ctx.idleBalancesByChainByUser, [chain, user], usd)
         }
-        j++
       }
     }
 
@@ -743,19 +738,9 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
         .toFixed(2),
     )
     for (const asset in props) {
-      if (!ctx.cumulativeValuesByChains[chain][asset] && props[asset].usd > 0) {
-        ctx.cumulativeValuesByChains[chain][asset] = {
-          oldUserSupplied: 0,
-          newUserSupplied: 0,
-          newUserSuppliedUsd: 0,
-          oldDailyEarnings: 0,
-          oldDailyEarningsUsd: 0,
-          newDailyEarnings: 0,
-          maxDailyEarnings: 0,
-          maxDailyEarningsUsd: 0,
-          currentAPR: 0,
-          maxAPR: 0,
-        }
+      if (props[asset].usd > 0) {
+        ctx.cumulativeValuesByChains[chain][asset] ??= emptyAssetStats()
+        ctx.cumulativeValuesByAsset[asset] ??= emptyAssetStats()
       }
     }
   })

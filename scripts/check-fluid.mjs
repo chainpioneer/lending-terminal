@@ -115,11 +115,22 @@ try {
           Object.assign(conf, { borrowables: [], staking: {}, compoundBorrowings: [], aaveLendingPool: '', morpho: undefined, spark: undefined, revert: undefined, extra: undefined });
         }
         const wallet = nft.owner.toLowerCase();
-        setCallHandler(call => {
+        const secondWallet = '0x0000000000000000000000000000000000000001';
+        const balances = {
+          '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48': [12500000n, 1250000n], // Mainnet USDC
+          '0xaf88d065e77c8cC2239327C5EDb3A432268e5831': [3000000n, 0n], // Arbitrum USDC
+          '0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8': [4000000n, 0n], // Arbitrum USDC.e
+          '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2': [2n * 10n**18n, null], // Failed WETH read precedes USDC
+        };
+        setCallHandler((call, chain) => {
           if (call.name === 'positionsNftIdOfUser') return call.params[0] === wallet ? raw.map(p => p[0].nftId) : [];
           if (call.name === 'positionByNftId') return raw.find(p => p[0].nftId === call.params[0]);
           if (call.name === 'getDexEntireData') return dexes[call.params[0]];
-          if (call.name === 'ethBalance') return 0n;
+          if (call.name === 'ethBalance') return chain === Chains.MAINNET && call.params[0] === wallet ? 10n**18n : 0n;
+          if (call.name === 'balanceOf') {
+            const amounts = balances[call.contract.address];
+            return amounts ? amounts[call.params[0] === wallet ? 0 : 1] : 0n;
+          }
           throw new Error('Unexpected RPC call ' + call.name);
         });
         const originalLog = console.log;
@@ -127,7 +138,7 @@ try {
         console.log = () => {};
         globalThis.fetch = () => { throw new Error('Fluid must not fetch HTTP API data'); };
         try {
-          const result = await load([wallet, '0x0000000000000000000000000000000000000001'], chain => {
+          const result = await load([wallet, secondWallet], chain => {
             if (chain === Chains.MAINNET) assert.ok(recordedCalls.some(b => b.calls.some(c => c.name === 'getDexEntireData')));
           });
           assert.equal(result.fluidPositions.length, 4);
@@ -137,12 +148,31 @@ try {
           const fluidBatches = recordedCalls.filter(b => b.calls.some(c => /positionsNftIdOfUser|positionByNftId|getDexEntireData/.test(c.name)));
           assert.equal(fluidBatches.length, 3);
           assert.ok(fluidBatches.every(b => b.chain === Chains.MAINNET && b.block === 100000));
-          const empty = await load(['0x0000000000000000000000000000000000000001']);
-          assert.deepEqual(empty.fluidPositions, []);
+          // With all borrowables disabled, every configured token must still be queried once per wallet.
+          for (const [chain, conf] of Object.entries(CHAIN_CONF)) {
+            const calls = recordedCalls.filter(b => b.chain === chain).flatMap(b => b.calls);
+            for (const user of [wallet, secondWallet]) {
+              const tokens = calls.filter(c => c.name === 'balanceOf' && c.params[0] === user);
+              assert.deepEqual(tokens.map(c => c.contract.address).sort(), Object.keys(conf.assets).sort(), chain);
+            }
+          }
+          assert.equal(result.idleBalancesByChain.MAINNET.USDC.amount, 13.75);
+          assert.equal(result.idleBalancesByChain.ARBITRUM.USDC.amount, 7);
+          assert.equal(result.idleBalancesByChain.MAINNET.ETH.amount, 3);
+          assert.equal(result.idleBalancesByAssetByUser.USDC[wallet].amount, 19.5);
+          assert.equal(result.idleBalancesByUser[secondWallet], 1.25);
+          assert.equal(result.usd, '3020.75');
+          const idleOnly = await load([secondWallet]);
+          assert.deepEqual(idleOnly.fluidPositions, []);
+          assert.equal(idleOnly.cumulativeValuesByChains.MAINNET.USDC.newUserSupplied, 0);
+          assert.equal(idleOnly.cumulativeValuesByAsset.USDC.newUserSupplied, 0);
+          assert.equal(idleOnly.totalDeposited, '0.00');
+          assert.equal(idleOnly.usd, '1.25');
         } finally {
           console.log = originalLog;
           globalThis.fetch = originalFetch;
         }
+        console.log('Idle across all networks, multiple wallets, shared symbols and failed token reads: OK');
         console.log('Fluid on-chain ABI, empty wallets, vaults 24/101, T1-T4 shares, signed APR and portfolio accounting: OK');
       `,
     },
@@ -167,7 +197,7 @@ try {
               export const setCallHandler = fn => { handler = fn; };
               export const callWithTimeout = async (chain, calls, block) => {
                 recordedCalls.push({ chain, calls, block });
-                return calls.map(handler);
+                return calls.map(call => handler(call, chain));
               };
               export const tryWithTimeout = callWithTimeout;
               export const web3EthCall = async () => ({ number: 100000n, timestamp: 1700000000n });
