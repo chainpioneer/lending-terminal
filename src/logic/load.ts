@@ -1,10 +1,14 @@
 import { Call, Contract } from 'ethcall'
 import {
   applyFluidPositions,
+  buildFluidMarkets,
   fluidDexAddresses,
+  fluidVaultResolverAbi,
   parseFluidPositions,
+  type FluidMarket,
   type FluidPosition,
   type FluidPositionData,
+  type VaultData,
 } from './processFluid'
 import { portfolioSummary } from './portfolioSummary'
 import { portfolioAllocation } from './portfolioAllocation'
@@ -16,7 +20,6 @@ import borrowableAbi from '../../abi/borrowable.json' assert { type: 'json' }
 import collateralAbi from '../../abi/collateral.json' assert { type: 'json' }
 import compoundBorrowingAbi from '../../abi/CompoundBorrowing.json' assert { type: 'json' }
 import extraLendingPoolAbi from '../../abi/ExtraLendingPool.json' assert { type: 'json' }
-import fluidVaultResolverAbi from '../../abi/FluidVaultResolver.json' assert { type: 'json' }
 // getDexEntireData simulates updates; ABI is marked view so ethcall can batch it without sending a transaction.
 import fluidDexResolverAbi from '../../abi/FluidDexResolver.json' assert { type: 'json' }
 import morphoPoolAbi from '../../abi/MorphoPool.json' assert { type: 'json' }
@@ -42,7 +45,7 @@ import { callWithTimeout, getCurrentEthCallProvider, tryWithTimeout, web3EthCall
 import { accumulateDeposit, accumulateUsd, toDeposit } from '../utils/depositUtils'
 import ONE from '../utils/ONE'
 import { getAssetPrice, waitForPrices } from './assetPrices'
-import { formatStats, sortByUserDeposit, sortByUserSimple } from './helpers'
+import { formatStats, marketAssets, sortByUserDeposit, sortByUserSimple, type Market } from './helpers'
 import { createLoadContext } from './loadContext'
 import { buildAavePools, processAaveBalances } from './processAave'
 import { buildCompoundPositions, parseCompoundCall2Data, processCompoundCollateral } from './processCompound'
@@ -77,6 +80,7 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
   await waitForPrices()
   const ctx = createLoadContext()
   const fluidPositions: FluidPosition[] = []
+  const fluidMarkets: FluidMarket[] = []
 
   const chains = Object.keys(CHAIN_CONF) as Chains[]
 
@@ -325,7 +329,15 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
         { nftId: position.nftId, owner: fluidNfts[i].user, supply: position.supply, borrow: position.borrow },
         vault,
       ])
-    const fluidDexes = fluidDexAddresses(fluidPositionData)
+    // NFT responses already contain the complete vault data for this block.
+    const fluidVaults = new Map<string, VaultData>()
+    for (const [position, vault] of fluidPositionData) {
+      if (position.supply || position.borrow) fluidVaults.set(vault.vault, vault)
+    }
+    const marketCalls =
+      conf.fluid?.vaults
+        .filter((address) => !fluidVaults.has(address))
+        .map((address) => fluidResolver!.getVaultEntireData(address)) ?? []
     console.log('calling call2: success', chain)
 
     // === Build call3: second borrowable underlyings, vault historical state ===
@@ -431,13 +443,18 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
     }
 
     console.log('calling call3', chain)
-    const call3Data = await tryWithTimeout(
-      chain,
-      calls3,
-      pastBlockNumber,
-      undefined,
-      '0xcA11bde05977b3631167028862bE2a173976CA11',
-    )
+    const [call3Data, marketData] = await Promise.all([
+      tryWithTimeout(chain, calls3, pastBlockNumber, undefined, '0xcA11bde05977b3631167028862bE2a173976CA11'),
+      marketCalls.length
+        ? tryWithTimeout(chain, marketCalls, currentBlockNumber).catch((error) => {
+            console.warn('Could not load additional Fluid markets', error)
+            return []
+          })
+        : [],
+    ])
+    for (const vault of marketData as (VaultData | null)[]) {
+      if (vault) fluidVaults.set(vault.vault, vault)
+    }
 
     console.log('calling call3 success', chain)
 
@@ -550,6 +567,7 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
 
     console.log('calling call4', chain)
     console.log(calls4)
+    const fluidDexes = fluidDexAddresses(fluidVaults.values())
     const fluidDexCalls = conf.fluid
       ? fluidDexes.map((dex) => new Contract(conf.fluid!.dexResolver, fluidDexResolverAbi).getDexEntireData(dex))
       : []
@@ -561,12 +579,12 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
       undefined,
       '0xcA11bde05977b3631167028862bE2a173976CA11',
     )
-    fluidPositions.push(
-      ...parseFluidPositions(
-        fluidPositionData,
-        Object.fromEntries(fluidDexes.map((dex, i) => [dex, dataFromCall4[fluidCall4Index + i]])),
-      ),
-    )
+    if (conf.fluid) {
+      const dexes = Object.fromEntries(fluidDexes.map((dex, i) => [dex, dataFromCall4[fluidCall4Index + i]]))
+      const positions = parseFluidPositions(fluidPositionData, dexes)
+      fluidPositions.push(...positions)
+      fluidMarkets.push(...buildFluidMarkets(fluidVaults.values(), dexes, positions))
+    }
 
     // === Parse call4: symbols, vault reinvest data, LP reserves ===
     const symbolByBorrowable: { [b: string]: string } = {}
@@ -883,27 +901,17 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
 
   const maxAPR = totalDeposited > 0 ? ((maxTotalEarnings * 36500) / totalDeposited).toFixed(2) : '0'
 
-  const poolChains: { [chain: string]: true } = {}
-  const poolAssets: { [chain: string]: true } = {}
-  const poolPlatforms: { [platform: string]: true } = {}
-
-  const goodPools = ctx.pools
-    .filter((x) => {
-      const good =
-        x.suppliedUsd > 1 ||
-        (x.stakingAPR + x.aprNew > POOL_FILTER_APR_THRESHOLD &&
-          x.availableToDepositUsd > POOL_FILTER_CAPACITY_THRESHOLD &&
-          x.tvlUsd > POOL_FILTER_MIN_TVL)
-      if (good) {
-        poolChains[x.chain] = true
-        poolAssets[x.asset] = true
-        poolPlatforms[x.platform] = true
-      }
-      return good
-    })
-    .sort((a, b) => {
-      return b.aprNew + b.stakingAPR - (a.aprNew + a.stakingAPR)
-    })
+  const goodPools: Market[] = ctx.pools.filter(
+    (x) =>
+      x.suppliedUsd > 1 ||
+      (x.stakingAPR + x.aprNew > POOL_FILTER_APR_THRESHOLD &&
+        x.availableToDepositUsd > POOL_FILTER_CAPACITY_THRESHOLD &&
+        x.tvlUsd > POOL_FILTER_MIN_TVL),
+  )
+  // Fluid vaults also quote borrowing opportunities, even when collateral pays little interest.
+  goodPools.push(...fluidMarkets)
+  const supplyApr = (pool: Market) => pool.aprNew + ('stakingAPR' in pool ? pool.stakingAPR : 0)
+  goodPools.sort((a, b) => supplyApr(b) - supplyApr(a))
 
   const currentAPR = totalDeposited > 0 ? ((oldTotalEarnings * 36500) / totalDeposited).toFixed(2) : '0'
 
@@ -972,9 +980,9 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
     aprWithIdle,
     aavePositions: ctx.aavePositions,
     chainAggregatedStats: ctx.chainAggregatedStats,
-    poolAssets: Object.keys(poolAssets),
-    poolChains: Object.keys(poolChains),
-    poolPlatforms: Object.keys(poolPlatforms),
+    poolAssets: [...new Set(goodPools.flatMap(marketAssets))],
+    poolChains: [...new Set(goodPools.map((pool) => pool.chain))],
+    poolPlatforms: [...new Set(goodPools.map((pool) => pool.platform))],
     usd: usd.toFixed(2),
     users,
     compoundBorrowingInfo: ctx.compoundBorrowingInfo,

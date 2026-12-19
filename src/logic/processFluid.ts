@@ -1,8 +1,21 @@
 import { getAddress } from 'ethers'
+import resolverAbi from '../../abi/FluidVaultResolver.json' assert { type: 'json' }
 import { ASSETS, CHAIN_CONF, Chains, getDiv } from '../constants/constants'
 import type { AssetStats, Deposit } from '../types'
 import { getAssetPrice } from './assetPrices'
 import type { LoadContext } from './loadContext'
+
+// Both resolver methods return the same VaultEntireData tuple.
+export const fluidVaultResolverAbi = [
+  ...resolverAbi,
+  {
+    name: 'getVaultEntireData',
+    type: 'function',
+    stateMutability: 'view',
+    inputs: [{ name: 'vault_', type: 'address' }],
+    outputs: [resolverAbi.find((method) => method.name === 'positionByNftId')!.outputs[1]],
+  },
+]
 
 interface UserPosition {
   nftId: bigint
@@ -10,7 +23,8 @@ interface UserPosition {
   supply: bigint
   borrow: bigint
 }
-interface VaultData {
+export interface VaultData {
+  vault: string
   isSmartCol: boolean
   isSmartDebt: boolean
   constantVariables: {
@@ -22,6 +36,7 @@ interface VaultData {
     borrowToken: { token0: string; token1: string }
   }
   exchangePricesAndRates: { supplyRateVault: bigint; borrowRateVault: bigint }
+  totalSupplyAndBorrow: { totalSupplyVault: bigint; totalBorrowVault: bigint }
   configs: { liquidationThreshold: bigint; oraclePriceLiquidate: bigint }
 }
 export type FluidPositionData = [UserPosition, VaultData]
@@ -38,24 +53,17 @@ export interface FluidDexData {
   }
 }
 
-export function fluidDexAddresses(positions: FluidPositionData[]) {
+export function fluidDexAddresses(vaults: Iterable<VaultData>) {
   const addresses = new Set<string>()
-  for (const [position, vault] of positions) {
-    if (position.supply > 0n && vault.isSmartCol) addresses.add(vault.constantVariables.supply)
-    if (position.borrow > 0n && vault.isSmartDebt) addresses.add(vault.constantVariables.borrow)
+  for (const vault of vaults) {
+    if (vault.isSmartCol) addresses.add(vault.constantVariables.supply)
+    if (vault.isSmartDebt) addresses.add(vault.constantVariables.borrow)
   }
   return [...addresses]
 }
 
-function positionSide(
-  position: UserPosition,
-  vault: VaultData,
-  dexes: Record<string, FluidDexData>,
-  side: 'supply' | 'borrow',
-) {
-  const balance = position[side]
+function vaultSide(balance: bigint, vault: VaultData, dexes: Record<string, FluidDexData>, side: 'supply' | 'borrow') {
   if (balance < 0n) throw new Error('Negative Fluid balance')
-  if (balance === 0n) return []
   const supply = side === 'supply'
   const smart = supply ? vault.isSmartCol : vault.isSmartDebt
   const constants = vault.constantVariables
@@ -72,7 +80,7 @@ function positionSide(
     const bn = smart ? (balance * dex.dexState[`${key}Per${supply ? 'Supply' : 'Borrow'}Share`]) / 10n ** 18n : balance
     const amount = Number(bn) / getDiv(asset)
     const usd = amount * getAssetPrice(asset)
-    // shortcut: on-chain APR excludes DEX trading fees and external rewards; add historical fee accounting for total yield.
+    // On-chain APR excludes DEX trading fees and external rewards.
     const bps =
       Number(vault.exchangePricesAndRates[`${side}RateVault`]) +
       (smart
@@ -86,14 +94,18 @@ function positionSide(
   })
 }
 
+type FluidLeg = ReturnType<typeof vaultSide>[number]
+const value = (legs: FluidLeg[]) => legs.reduce((sum, leg) => sum + leg.usd, 0)
+const income = (legs: FluidLeg[]) => legs.reduce((sum, leg) => sum + (leg.usd * leg.apr) / 36500, 0)
+
 export function parseFluidPositions(positions: FluidPositionData[], dexes: Record<string, FluidDexData>) {
   return positions
     .filter(([position]) => position.supply !== 0n || position.borrow !== 0n)
     .map(([position, vault]) => {
       if (![10000n, 20000n, 30000n, 40000n].includes(vault.constantVariables.vaultType))
         throw new Error('Unknown Fluid vault type')
-      const supply = positionSide(position, vault, dexes, 'supply')
-      const borrow = positionSide(position, vault, dexes, 'borrow')
+      const supply = position.supply ? vaultSide(position.supply, vault, dexes, 'supply') : []
+      const borrow = position.borrow ? vaultSide(position.borrow, vault, dexes, 'borrow') : []
       const { liquidationThreshold, oraclePriceLiquidate } = vault.configs
       // Oracle converts collateral units (or shares) to debt units at 1e27; threshold is in basis points.
       const healthFactor =
@@ -105,11 +117,11 @@ export function parseFluidPositions(positions: FluidPositionData[], dexes: Recor
                 Number(position.supply * oraclePriceLiquidate * liquidationThreshold) /
                 Number(position.borrow * 10n ** 31n)
               ).toFixed(3)
-      const value = (legs: typeof supply) => legs.reduce((sum, leg) => sum + leg.usd, 0)
-      const income = (legs: typeof supply) => legs.reduce((sum, leg) => sum + (leg.usd * leg.apr) / 36500, 0)
       return {
         id: position.nftId.toString(),
         vault: vault.constantVariables.vaultId.toString(),
+        vaultAddress: vault.vault,
+        supplyBN: position.supply,
         user: position.owner,
         smart: vault.isSmartCol || vault.isSmartDebt,
         healthFactor,
@@ -122,6 +134,46 @@ export function parseFluidPositions(positions: FluidPositionData[], dexes: Recor
 }
 
 export type FluidPosition = ReturnType<typeof parseFluidPositions>[number]
+
+// One market per vault. Smart collateral is a single deposit of shares backed by two assets.
+export function buildFluidMarkets(
+  vaults: Iterable<VaultData>,
+  dexes: Record<string, FluidDexData>,
+  positions: FluidPosition[],
+) {
+  const markets = []
+  for (const vault of vaults) {
+    try {
+      const { totalSupplyVault, totalBorrowVault } = vault.totalSupplyAndBorrow
+      const collateral = vaultSide(totalSupplyVault, vault, dexes, 'supply')
+      const borrow = vaultSide(totalBorrowVault, vault, dexes, 'borrow')
+      const tvlUsd = value(collateral)
+      const supplied = positions.filter((p) => p.vaultAddress === vault.vault)
+      const supply = supplied.flatMap((p) => p.supply)
+      // Weight the two supply rates by their USD share of vault collateral, independent of wallet balances.
+      const apr = tvlUsd ? collateral.reduce((sum, leg) => sum + leg.usd * leg.apr, 0) / tvlUsd : 0
+      markets.push({
+        platform: 'Fluid',
+        chain: Chains.MAINNET,
+        vault: vault.constantVariables.vaultId.toString(),
+        borrowable: vault.vault,
+        collateral,
+        borrow,
+        tvlUsd,
+        aprNew: collateral.length === 1 ? collateral[0].apr : apr,
+        suppliedBN: supplied.reduce((sum, p) => sum + p.supplyBN, 0n),
+        suppliedUsd: value(supply),
+        earningsOldUsd: income(supply),
+      })
+    } catch (error) {
+      // A missing DEX or price for a market must not invalidate unrelated wallet positions.
+      console.warn('Skipping Fluid market', vault.vault, error)
+    }
+  }
+  return markets
+}
+
+export type FluidMarket = ReturnType<typeof buildFluidMarkets>[number]
 
 function mergeDeposit(map: Record<string, Deposit>, key: string, leg: Deposit) {
   const entry = (map[key] ??= { bn: 0n, amount: 0, usd: 0 })
@@ -158,8 +210,13 @@ export function applyFluidPositions(ctx: LoadContext, positions: FluidPosition[]
   const chain = Chains.MAINNET
   const stats = ctx.chainAggregatedStats[chain]
   const debts: Record<string, Deposit> = {}
-  for (const { supply, borrow, user } of positions) {
+  for (const { supply, borrow, user, vaultAddress, supplyBN } of positions) {
     for (const leg of borrow) mergeDeposit(debts, leg.asset, leg)
+    if (supplyBN) {
+      const pools = (ctx.suppliedByChainByBorrowableByUser[chain] ??= {})
+      const amount = supply.length === 1 ? supply[0].amount : Number(supplyBN) / 1e18
+      mergeDeposit((pools[vaultAddress] ??= {}), user, { bn: supplyBN, amount, usd: value(supply) })
+    }
     for (const leg of supply) {
       if (!leg.bn) continue
       addSupply(ctx.cumulativeValuesByAsset, leg)

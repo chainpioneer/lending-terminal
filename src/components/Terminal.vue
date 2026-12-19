@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, type Ref } from 'vue'
 import load from '../logic/load'
+import { marketAssets, type Market } from '../logic/helpers'
 import InputText from 'primevue/inputtext'
 import Button from 'primevue/button'
 import Card from 'primevue/card'
@@ -24,13 +25,21 @@ import {
   waitForReceipt,
 } from '../logic/router'
 import ONE from '../utils/ONE'
-import { toUSDCurrency, formatCompact, toUSDCompact, extractAddresses, invalidAddresses } from '../utils/formatting'
+import {
+  toUSDCurrency,
+  formatApr,
+  formatCompact,
+  toUSDCompact,
+  extractAddresses,
+  invalidAddresses,
+} from '../utils/formatting'
 import { getAddress } from 'ethers'
 import {
   chainIdByChain,
   chainImgSrc,
   assetImgSrc,
   platformImgSrc,
+  fluidVaultUrl,
   linkToPool,
   linkToExplorer,
 } from '../utils/chainMappings'
@@ -62,11 +71,11 @@ const poolTxStatus = ref<{ [borrowable: string]: string }>({})
 
 const hasEthereum = computed(() => !!(window as any).ethereum)
 
-const visiblePools = computed<Pool[]>(() =>
+const visiblePools = computed<Market[]>(() =>
   (data.value?.goodPools ?? []).filter(
-    (pool: Pool) =>
+    (pool: Market) =>
       selectedChains.value[pool.chain] &&
-      selectedAssets.value[pool.asset] &&
+      marketAssets(pool).some((asset) => selectedAssets.value[asset]) &&
       selectedPlatforms.value[pool.platform] &&
       (!onlyMyDeposits.value || pool.suppliedBN > 0),
   ),
@@ -96,7 +105,7 @@ onMounted(() => {
   })
 })
 
-function isImpermaxOrTarot(pool: Pool): boolean {
+function isImpermaxOrTarot(pool: Market): pool is Pool {
   return (pool.platform === 'Tarot' || pool.platform === 'Impermax') && !!getRouterAddress(pool.chain)
 }
 
@@ -526,7 +535,7 @@ async function handleRedeem(pool: Pool) {
         <div class="card-grid">
           <Card v-for="p in data.fluidPositions" :key="p.id" class="card-stat">
             <template #title
-              ><a :href="`https://fluid.io/1/stats/vaults?id=${p.vault}`" target="_blank" rel="noopener"
+              ><a :href="fluidVaultUrl(p.vault)" target="_blank" rel="noopener"
                 >Fluid Vault {{ p.vault }} ↗</a
               ></template
             >
@@ -942,17 +951,27 @@ async function handleRedeem(pool: Pool) {
           </div>
 
           <div class="card-grid">
-            <Card v-for="pool in visiblePools" :key="pool.borrowable" class="card-pool">
+            <Card v-for="pool in visiblePools" :key="pool.chain + pool.borrowable" class="card-pool">
               <template #title>
                 <div class="pool-head">
                   <div class="pool-icons">
                     <img :src="chainImgSrc(pool.chain)" :alt="pool.chain" :title="pool.chain" />
                     <img :src="platformImgSrc(pool.platform)" :alt="pool.platform" :title="pool.platform" />
-                    <img :src="assetImgSrc(pool.asset)" :alt="pool.asset" :title="pool.asset" />
+                    <img
+                      v-for="asset in marketAssets(pool)"
+                      :key="asset"
+                      :src="assetImgSrc(asset)"
+                      :alt="asset"
+                      :title="asset"
+                    />
                   </div>
-                  <span class="pool-tag">{{ pool.vaultAPR === '' ? pool.platform : pool.vaultAPR + '%' }}</span>
+                  <span v-if="'collateral' in pool" class="pool-tag">Fluid Vault {{ pool.vault }}</span>
+                  <span v-else class="pool-tag">{{ pool.vaultAPR === '' ? pool.platform : pool.vaultAPR + '%' }}</span>
                 </div>
-                <div class="pool-name">
+                <div v-if="'collateral' in pool" class="pool-name">
+                  {{ marketAssets(pool).join(' + ') }} → {{ pool.borrow.map((leg) => leg.asset).join(' + ') }}
+                </div>
+                <div v-else class="pool-name">
                   <span v-if="!['AAVE', 'MORPHO', 'SPARK', 'REVERT', 'EXTRA'].includes(pool.platform)" class="pool-kind"
                     >Collateral</span
                   >
@@ -963,93 +982,124 @@ async function handleRedeem(pool: Pool) {
                 <a target="_blank" rel="noopener" :href="linkToExplorer(pool)" class="mono">{{ pool.borrowable }}</a>
               </template>
               <template #content>
-                <div class="pool-apr">
-                  <span class="pool-apr-value">{{ pool.aprOld }}% → {{ pool.aprNew }}%</span>
-                  <span
-                    v-if="
-                      data.cumulativeValuesByAsset[pool.asset] &&
-                      (data.cumulativeValuesByAsset[pool.asset].newUserSupplied > 0 ||
-                        data.idleBalancesByAsset[pool.asset]?.amount > 0) &&
-                      pool.aprNew + pool.stakingAPR > data.cumulativeValuesByAsset[pool.asset].maxAPR
+                <template v-if="'collateral' in pool">
+                  <div class="pool-apr">
+                    <span class="pool-apr-value">{{ formatApr(pool.aprNew) }}</span>
+                    <span class="text-secondary">Supply APR</span>
+                  </div>
+                  <StatWithBreakdown v-for="leg in pool.borrow" :key="leg.asset" label="Borrow APR">
+                    {{ leg.apr }}% {{ leg.asset }}
+                  </StatWithBreakdown>
+                  <StatWithBreakdown label="Supplied" :showBreakdown="data.users.length > 1 && pool.suppliedBN > 0n">
+                    {{ toUSDCurrency(pool.suppliedUsd) }}
+                    <template #breakdown>
+                      <div
+                        v-for="({ usd }, address) in data.suppliedByChainByBorrowableByUser[pool.chain]?.[
+                          pool.borrowable
+                        ]"
+                        :key="address"
+                      >
+                        <span class="mono">{{ address }}</span> · {{ toUSDCurrency(usd) }}
+                      </div>
+                    </template>
+                  </StatWithBreakdown>
+                  <StatWithBreakdown label="Daily supply earnings">{{
+                    toUSDCurrency(pool.earningsOldUsd)
+                  }}</StatWithBreakdown>
+                  <StatWithBreakdown label="Collateral TVL">{{ toUSDCompact(pool.tvlUsd) }}</StatWithBreakdown>
+                  <small v-if="pool.collateral.length > 1 || pool.borrow.length > 1" class="text-secondary">
+                    APR excludes DEX trading fees.
+                  </small>
+                </template>
+                <template v-else>
+                  <div class="pool-apr">
+                    <span class="pool-apr-value">{{ pool.aprOld }}% → {{ pool.aprNew }}%</span>
+                    <span
+                      v-if="
+                        data.cumulativeValuesByAsset[pool.asset] &&
+                        (data.cumulativeValuesByAsset[pool.asset].newUserSupplied > 0 ||
+                          data.idleBalancesByAsset[pool.asset]?.amount > 0) &&
+                        pool.aprNew + pool.stakingAPR > data.cumulativeValuesByAsset[pool.asset].maxAPR
+                      "
+                      title="Better than your current APR for this asset"
+                      >🔥</span
+                    >
+                    <span class="text-positive" v-if="pool.stakingAPR > 0"
+                      >+{{ pool.stakingAPR }}% ({{ pool.stakingRewardAsset }})</span
+                    >
+                  </div>
+                  <StatWithBreakdown
+                    label="Supplied"
+                    :showBreakdown="
+                      data.users.length > 1 &&
+                      !!data.suppliedByChainByBorrowableByUser[pool.chain] &&
+                      !!data.suppliedByChainByBorrowableByUser[pool.chain][pool.borrowable]
                     "
-                    title="Better than your current APR for this asset"
-                    >🔥</span
                   >
-                  <span class="text-positive" v-if="pool.stakingAPR > 0"
-                    >+{{ pool.stakingAPR }}% ({{ pool.stakingRewardAsset }})</span
-                  >
-                </div>
-                <StatWithBreakdown
-                  label="Supplied"
-                  :showBreakdown="
-                    data.users.length > 1 &&
-                    !!data.suppliedByChainByBorrowableByUser[pool.chain] &&
-                    !!data.suppliedByChainByBorrowableByUser[pool.chain][pool.borrowable]
-                  "
-                >
-                  {{ pool.supplied }} ({{ toUSDCurrency(pool.suppliedUsd) }})
-                  <template #breakdown>
-                    <div
-                      v-for="({ amount, usd }, address) in data.suppliedByChainByBorrowableByUser[pool.chain][
-                        pool.borrowable
-                      ]"
-                      :key="address"
-                      class="flex items-center gap-2"
-                    >
-                      <div>
-                        <span class="mono">{{ address }}</span
-                        >: <span>{{ amount }} ({{ toUSDCurrency(usd) }})</span>
+                    {{ pool.supplied }} ({{ toUSDCurrency(pool.suppliedUsd) }})
+                    <template #breakdown>
+                      <div
+                        v-for="({ amount, usd }, address) in data.suppliedByChainByBorrowableByUser[pool.chain][
+                          pool.borrowable
+                        ]"
+                        :key="address"
+                        class="flex items-center gap-2"
+                      >
+                        <div>
+                          <span class="mono">{{ address }}</span
+                          >: <span>{{ amount }} ({{ toUSDCurrency(usd) }})</span>
+                        </div>
                       </div>
-                    </div>
-                  </template>
-                </StatWithBreakdown>
-                <StatWithBreakdown label="Daily earnings">
-                  {{ pool.earningsOld }} ({{ toUSDCurrency(pool.earningsOldUsd) }}) → {{ pool.earningsNew }} ({{
-                    toUSDCurrency(pool.earningsNewUsd)
-                  }})
-                  <span class="text-positive" v-if="pool.stakingDailyEarnings > 0">
-                    +{{ pool.stakingDailyEarnings }} {{ pool.stakingRewardAsset }} ({{
-                      toUSDCurrency(pool.stakingDailyEarningsUsd)
-                    }})</span
-                  >
-                </StatWithBreakdown>
-                <StatWithBreakdown label="Utilization">{{ pool.utilization }}% / {{ pool.kink }}%</StatWithBreakdown>
-                <div class="util-bar" aria-hidden="true">
-                  <span
-                    :class="{ over: pool.utilization > pool.kink }"
-                    :style="{ width: Math.min(pool.utilization, 100) + '%' }"
-                  />
-                  <i :style="{ left: Math.min(pool.kink, 100) + '%' }" />
-                </div>
-                <StatWithBreakdown
-                  v-if="pool.availableToDeposit > 0"
-                  label="Capacity"
-                  :showBreakdown="
-                    pool.availableToDepositUsd > 10 &&
-                    !!data.idleBalancesByChain[pool.chain]?.[pool.asset] &&
-                    data.idleBalancesByChain[pool.chain]?.[pool.asset]?.usd > 10
-                  "
-                >
-                  {{ formatCompact(pool.availableToDeposit) }} ({{ toUSDCompact(pool.availableToDepositUsd) }})
-                  <span v-if="pool.availableToDepositUsd > 1_000">👀</span>
-                  <template #breakdown>
-                    <div
-                      v-for="({ amount, usd }, address) in data.idleBalancesByChainByAssetByUser?.[pool.chain]?.[
-                        pool.asset
-                      ]"
-                      :key="address"
-                      class="flex items-center gap-2"
+                    </template>
+                  </StatWithBreakdown>
+                  <StatWithBreakdown label="Daily earnings">
+                    {{ pool.earningsOld }} ({{ toUSDCurrency(pool.earningsOldUsd) }}) → {{ pool.earningsNew }} ({{
+                      toUSDCurrency(pool.earningsNewUsd)
+                    }})
+                    <span class="text-positive" v-if="pool.stakingDailyEarnings > 0">
+                      +{{ pool.stakingDailyEarnings }} {{ pool.stakingRewardAsset }} ({{
+                        toUSDCurrency(pool.stakingDailyEarningsUsd)
+                      }})</span
                     >
-                      <div>
-                        <span class="mono">{{ address }}</span
-                        >: <span>{{ amount }} ({{ toUSDCurrency(usd) }})</span>
+                  </StatWithBreakdown>
+                  <StatWithBreakdown label="Utilization">{{ pool.utilization }}% / {{ pool.kink }}%</StatWithBreakdown>
+                  <div class="util-bar" aria-hidden="true">
+                    <span
+                      :class="{ over: pool.utilization > pool.kink }"
+                      :style="{ width: Math.min(pool.utilization, 100) + '%' }"
+                    />
+                    <i :style="{ left: Math.min(pool.kink, 100) + '%' }" />
+                  </div>
+                  <StatWithBreakdown
+                    v-if="pool.availableToDeposit > 0"
+                    label="Capacity"
+                    :showBreakdown="
+                      pool.availableToDepositUsd > 10 &&
+                      !!data.idleBalancesByChain[pool.chain]?.[pool.asset] &&
+                      data.idleBalancesByChain[pool.chain]?.[pool.asset]?.usd > 10
+                    "
+                  >
+                    {{ formatCompact(pool.availableToDeposit) }} ({{ toUSDCompact(pool.availableToDepositUsd) }})
+                    <span v-if="pool.availableToDepositUsd > 1_000">👀</span>
+                    <template #breakdown>
+                      <div
+                        v-for="({ amount, usd }, address) in data.idleBalancesByChainByAssetByUser?.[pool.chain]?.[
+                          pool.asset
+                        ]"
+                        :key="address"
+                        class="flex items-center gap-2"
+                      >
+                        <div>
+                          <span class="mono">{{ address }}</span
+                          >: <span>{{ amount }} ({{ toUSDCurrency(usd) }})</span>
+                        </div>
                       </div>
-                    </div>
-                  </template>
-                </StatWithBreakdown>
-                <StatWithBreakdown label="TVL"
-                  >{{ formatCompact(pool.tvl) }} ({{ toUSDCompact(pool.tvlUsd) }})</StatWithBreakdown
-                >
+                    </template>
+                  </StatWithBreakdown>
+                  <StatWithBreakdown label="TVL"
+                    >{{ formatCompact(pool.tvl) }} ({{ toUSDCompact(pool.tvlUsd) }})</StatWithBreakdown
+                  >
+                </template>
               </template>
               <template #footer>
                 <div class="pool-actions">
@@ -1063,7 +1113,7 @@ async function handleRedeem(pool: Pool) {
                     rel="noopener"
                   />
                   <Button
-                    v-if="hasEthereum && pool.earningsNewUsd > pool.earningsOldUsd"
+                    v-if="hasEthereum && 'earningsNewUsd' in pool && pool.earningsNewUsd > pool.earningsOldUsd"
                     @click="handleSyncOrConnect(pool)"
                     :label="syncButtonLabel(pool)"
                   />

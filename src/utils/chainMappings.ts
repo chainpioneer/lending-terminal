@@ -103,12 +103,18 @@ export function platformImgSrc(platform: string) {
       return 'https://icons.llama.fi/revert-compoundor.png'
     case 'EXTRA':
       return 'https://icons.llamao.fi/icons/protocols/extra-finance?w=48&h=48'
+    case 'Fluid':
+      return 'https://icons.llama.fi/fluid.png'
     default:
       return 'https://static.thenounproject.com/png/1166209-200.png'
   }
 }
 
-export function linkToPool(pool: { vault: string; platform: string; chain: Chains; stable: boolean }) {
+export function fluidVaultUrl(id: string) {
+  return `https://fluid.io/1/stats/vaults?id=${id}`
+}
+
+export function linkToPool(pool: { vault: string; platform: string; chain: Chains; stable?: boolean }) {
   switch (pool.platform) {
     case 'Tarot': {
       let chainId
@@ -192,6 +198,8 @@ export function linkToPool(pool: { vault: string; platform: string; chain: Chain
       return 'https://revert.finance/#/lending'
     case 'EXTRA':
       return 'https://app.extrafi.io/lend'
+    case 'Fluid':
+      return fluidVaultUrl(pool.vault)
     default:
       throw new Error(`Unknown platform ${pool.platform}`)
   }

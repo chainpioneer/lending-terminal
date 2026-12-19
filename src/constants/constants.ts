@@ -405,7 +405,7 @@ export const CHAIN_CONF: {
     assets: { [addr: string]: ASSETS }
     aaveLendingPool: string
     aaveOracle?: string
-    fluid?: { vaultResolver: string; dexResolver: string }
+    fluid?: { vaultResolver: string; dexResolver: string; vaults: string[] }
     merklCampaignsUrl?: string
     compoundBorrowings: string[]
     morpho?: {
@@ -433,6 +433,13 @@ export const CHAIN_CONF: {
     fluid: {
       vaultResolver: '0x6943Ed9E53e3713Bf24a92016984254311772F1A',
       dexResolver: '0x11D80CfF056Cef4F9E6d23da8672fE9873e5cC07',
+      vaults: [
+        '0x991416539E9DA46db233bCcbaEA38C4f852776D4', // 24 ETH / WBTC
+        '0x528CF7DBBff878e02e48E83De5097F8071af768D', // 44 wstETH + ETH / wstETH + ETH
+        '0x3E11B9aEb9C7dBbda4DD41477223Cc2f3f24b9d7', // 45 ETH / USDC + USDT
+        '0x4e564A29c1FC18ed9b66e5754A37fCa0C8a980ff', // 52 WBTC + cbBTC / USDC
+        '0xF140Ea1C1D657EaaB802FF7626dC220cD4007CE7', // 101 USDC / WBTC
+      ],
     },
     borrowables: [],
     staking: {},

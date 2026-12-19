@@ -24,18 +24,19 @@ If you have the same problem, this might be useful. Coverage follows what I use,
 
 - **Multiple addresses:** paste comma-separated EVM addresses and click **Calculate portfolio APR**. No wallet connection is needed to read positions. The address list is saved in this browser's localStorage after a successful fetch; ENS names aren't resolved.
 - **Lending and vault deposits:** underlying amounts, USD values, estimated daily earnings, supply APR, pool TVL and utilization where implemented.
-- **Borrowing:** Aave variable debt and the configured Compound III market, with collateral, borrowing costs, estimated health factors and resulting position APR. This is not general borrowing coverage across every integration.
+- **Borrowing** covers Aave variable debt, the configured Compound III market and Ethereum Fluid vault positions. The Positions tab shows collateral, borrowing costs and estimated health factors.
 - **Rewards:** estimated daily incentives from Merkl for Morpho vaults, Spark campaigns and Compound COMP emission rates. These are rate-based estimates, not claimable reward balances or a claim interface.
 - **Aggregation:** portfolio, asset and network views, plus per-address breakdowns where populated. Idle includes the native balance and every ERC-20 listed in `CHAIN_CONF[chain].assets` on each network. Balances mapped to the same asset are added together, including native and wrapped tokens.
 - **Portfolio composition:** counts of protocols, chains, assets and positions with nonzero tracked supply or supported debt, before market filters. A position is a market + asset, merged across wallets and supply/borrow sides. Asset symbols are merged across chains; idle balances are excluded.
 - **Share result:** creates a PNG with APR, composition counts, snapshot date and the app link, without wallet addresses or balances. Choose Share on X to copy the image, then open X and paste with ⌘V / Ctrl+V; the composer prefills text and link. Copy image also works for other apps. A download link is available if clipboard access is blocked. No portfolio is uploaded or encoded in the link.
-- **Pool comparison:** sorted by supply APR plus reward APR, with network/asset/protocol filters and an “Only my deposits” switch. The loader keeps pools with deposits above $1, or pools above the configured APR, capacity and TVL thresholds (currently >2%, >−$1 and >$1,000).
+- **Opportunities** sorts markets by supply APR plus reward APR. Use the chain, asset and protocol filters or turn on “My deposits”. Supply pools appear with deposits above $1 or when they pass the configured APR, capacity and TVL thresholds (currently >2%, >−$1 and >$1,000). Fluid vaults also show borrowing rates, so they appear even with low supply APR. Either collateral token matches the asset filter for a pair.
 - **Limited transactions:** deposit/withdraw and sync for Impermax/Tarot pools with configured routers on Base, Optimism, Avalanche and Sonic. Uses the injected `window.ethereum` wallet; other integrations link to their own interfaces.
 
 ### What the APR numbers mean
 
 - **Impermax/Tarot:** supply APR comes from borrow rate × utilization × (1 − reserve factor). The before/after rates use state before and after a simulated `sync()` in an RPC call. Vault yield uses historical exchange-rate changes with simulated `reinvest()` calls. Reading these estimates does not send transactions.
 - **Aave:** the reserve liquidity rate. **Extra:** the borrowing rate × utilization, net of the reserve fee.
+- **Fluid** uses the [vault resolver](https://github.com/Instadapp/fluid-contracts-public/blob/main/contracts/periphery/resolvers/vault/SPEC.md) and DEX resolver at the same Ethereum block. Smart collateral and debt use per-share token amounts and add each token’s liquidity rate to the vault rate. The supply APR of a pair is weighted by the USD value of each collateral token. Market earnings are gross supply income, while portfolio earnings deduct borrowing costs. Both exclude DEX trading fees and external rewards.
 - **Morpho, Revert and most Spark vaults:** annualized exchange-rate change over a recent block window. Gnosis sDAI uses its configured adapter's `vaultAPY()` value, displayed in the APR field without converting APY to APR.
 - **Portfolio APR:** annualized net daily earnings divided by net supplied capital, excluding idle funds. **After simulated updates** uses the higher of before/after simulated earnings for each position; asset/network arrows show the same comparison. It is not an optimizer or a forecast of moving funds. Asset/network summaries describe supply earnings; the portfolio calculation also incorporates supported borrowing costs and estimated COMP, Morpho and Spark incentives. The reward breakdown below the headline is already included in portfolio APR and daily earnings, including the simulated-update figures. Missing incentive data is excluded, so unavailable rewards can understate APR.
 
@@ -50,6 +51,7 @@ This table reflects the active configuration in [constants.ts](src/constants/con
 | Impermax / Tarot | Base, Optimism, Avalanche, Sonic | Explicit borrowable allowlists, supply positions and LP collateral estimates. Protocol labels come from onchain token names; the two share a processor. Not general debt tracking. |
 | Aave v3 | Ethereum, Base, Optimism | All 96 reserves returned by the three configured pools as of October 4, 2026 (67 Ethereum / 15 Base / 14 Optimism); supply and variable debt. eMode handling is limited to category 1. |
 | Compound III | Base | One configured AERO borrowing market; collateral, debt, cost and COMP rate estimates. Not general Compound supply tracking. |
+| Fluid | Ethereum | Vaults 24, 44, 45, 52 and 101 appear in Opportunities even without a position. Other supported vaults held by the selected wallets appear alongside them. Each vault has one market card across wallets, with individual NFTs in Positions. |
 | Morpho vaults on Morpho Blue | World Chain | Two configured vaults, underlying-market utilization and Merkl incentives. No active borrowing integration. Only one recognized reward-token type per vault is included. |
 | Spark | Avalanche, Gnosis | One vault per chain; Avalanche campaigns via the rewards proxy, Gnosis sDAI via its APY adapter. Unknown reward tokens are skipped. |
 | Revert Finance | Ethereum, Base, Arbitrum | One lending vault per chain. Lender shares and yield, not borrowers' Uniswap NFT positions. |
@@ -86,11 +88,12 @@ npx --yes yarn@1.22.22 install --frozen-lockfile
 npx --yes yarn@1.22.22 dev
 ```
 
-Open the localhost URL printed by Vite (normally `http://localhost:5173`). No `.env` or API key is required for the default setup. Paste addresses and calculate portfolio APR, then use the Positions, Assets, Networks and Markets tabs. All chains are queried, so the first fetch can take a while.
+Open the localhost URL printed by Vite (normally `http://localhost:5173`). No `.env` or API key is required for the default setup. Paste addresses and calculate portfolio APR, then use the Opportunities, Positions, Assets and Networks tabs. All chains are queried, so the first fetch can take a while.
 
 ```sh
 npx --yes yarn@1.22.22 lint
 npm run test:aave
+npm run test:fluid
 node scripts/check-portfolio.mjs
 node scripts/check-portfolio-rewards.mjs
 node scripts/check-rpc-retries.mjs
