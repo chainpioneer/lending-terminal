@@ -1,0 +1,166 @@
+[
+  {
+    "inputs": [
+      {
+        "name": "fToken_",
+        "type": "address"
+      }
+    ],
+    "name": "getFTokenDetails",
+    "outputs": [
+      {
+        "components": [
+          {
+            "name": "tokenAddress",
+            "type": "address"
+          },
+          {
+            "name": "eip2612Deposits",
+            "type": "bool"
+          },
+          {
+            "name": "isNativeUnderlying",
+            "type": "bool"
+          },
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "symbol",
+            "type": "string"
+          },
+          {
+            "name": "decimals",
+            "type": "uint256"
+          },
+          {
+            "name": "asset",
+            "type": "address"
+          },
+          {
+            "name": "totalAssets",
+            "type": "uint256"
+          },
+          {
+            "name": "totalSupply",
+            "type": "uint256"
+          },
+          {
+            "name": "convertToShares",
+            "type": "uint256"
+          },
+          {
+            "name": "convertToAssets",
+            "type": "uint256"
+          },
+          {
+            "name": "rewardsRate",
+            "type": "uint256"
+          },
+          {
+            "name": "supplyRate",
+            "type": "uint256"
+          },
+          {
+            "name": "rebalanceDifference",
+            "type": "int256"
+          },
+          {
+            "components": [
+              {
+                "name": "modeWithInterest",
+                "type": "bool"
+              },
+              {
+                "name": "supply",
+                "type": "uint256"
+              },
+              {
+                "name": "withdrawalLimit",
+                "type": "uint256"
+              },
+              {
+                "name": "lastUpdateTimestamp",
+                "type": "uint256"
+              },
+              {
+                "name": "expandPercent",
+                "type": "uint256"
+              },
+              {
+                "name": "expandDuration",
+                "type": "uint256"
+              },
+              {
+                "name": "baseWithdrawalLimit",
+                "type": "uint256"
+              },
+              {
+                "name": "withdrawableUntilLimit",
+                "type": "uint256"
+              },
+              {
+                "name": "withdrawable",
+                "type": "uint256"
+              },
+              {
+                "name": "decayEndTimestamp",
+                "type": "uint256"
+              },
+              {
+                "name": "decayAmount",
+                "type": "uint256"
+              }
+            ],
+            "name": "liquidityUserSupplyData",
+            "type": "tuple"
+          }
+        ],
+        "name": "fTokenDetails_",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "name": "fToken_",
+        "type": "address"
+      },
+      {
+        "name": "user_",
+        "type": "address"
+      }
+    ],
+    "name": "getUserPosition",
+    "outputs": [
+      {
+        "components": [
+          {
+            "name": "fTokenShares",
+            "type": "uint256"
+          },
+          {
+            "name": "underlyingAssets",
+            "type": "uint256"
+          },
+          {
+            "name": "underlyingBalance",
+            "type": "uint256"
+          },
+          {
+            "name": "allowance",
+            "type": "uint256"
+          }
+        ],
+        "name": "userPosition",
+        "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  }
+]

@@ -10,6 +10,7 @@ import {
   type FluidPositionData,
   type VaultData,
 } from './processFluid'
+import { buildFluidLendingMarkets, fetchFluidLendingRates, fluidLendingCalls } from './processFluidLending'
 import { portfolioSummary } from './portfolioSummary'
 import { portfolioAllocation } from './portfolioAllocation'
 
@@ -236,9 +237,19 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
     const fluidUsers = [...new Map(users.map((user) => [user.toLowerCase(), user])).values()]
     const fluidCall1Index = calls1.length
     if (fluidResolver) calls1.push(...fluidUsers.map((user) => fluidResolver.positionsNftIdOfUser(user)))
+    const lendingIndex = calls1.length
+    if (conf.fluid) calls1.push(...fluidLendingCalls(conf.fluid, fluidUsers))
     console.log('calling call1', chain)
 
-    const call1Data = await callWithTimeout(chain, calls1, currentBlockNumber)
+    const [call1Data, lendingRates] = await Promise.all([
+      callWithTimeout(chain, calls1, currentBlockNumber),
+      conf.fluid ? fetchFluidLendingRates(conf.fluid.lendingTokensUrl) : [],
+    ])
+    if (conf.fluid) {
+      ctx.pools.push(
+        ...buildFluidLendingMarkets(conf.fluid, fluidUsers, call1Data.slice(lendingIndex), lendingRates, blockTimestamp),
+      )
+    }
     console.log('calling call1 success', chain)
 
     // === Build call2: collaterals, compound borrow rates, AAVE reserve data ===
@@ -827,6 +838,13 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
 
   // === Sort and filter ===
   const fluidDebts = applyFluidPositions(ctx, fluidPositions)
+  const fluidLending = ctx.pools.filter((pool) => 'fToken' in pool)
+  for (const pool of fluidLending) {
+    totalDeposited += pool.suppliedUsd
+    oldTotalEarnings += pool.earningsOldUsd
+    newTotalEarnings += pool.earningsOldUsd
+    maxTotalEarnings += pool.earningsOldUsd
+  }
   for (const position of fluidPositions) {
     totalDeposited += position.equity
     oldTotalEarnings += position.daily
@@ -903,6 +921,7 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
 
   const goodPools: Market[] = ctx.pools.filter(
     (x) =>
+      'fToken' in x ||
       x.suppliedUsd > 1 ||
       (x.stakingAPR + x.aprNew > POOL_FILTER_APR_THRESHOLD &&
         x.availableToDepositUsd > POOL_FILTER_CAPACITY_THRESHOLD &&
@@ -925,6 +944,7 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
   const res = {
     goodPools,
     fluidPositions,
+    fluidLending: fluidLending.filter((pool) => pool.suppliedBN > 0n),
     portfolioSummary: portfolioSummary(ctx, fluidPositions),
     portfolioAllocation: portfolioAllocation(ctx.suppliedByAssetByUser, ctx.idleBalancesByAssetByUser, [
       ctx.aaveVDBalancesByAsset,

@@ -1,5 +1,6 @@
 import { ASSETS } from '../constants/constants'
 import { AssetStats, ChainStats, Deposit, Pool } from '../types'
+import type { FluidLendingMarket } from './processFluidLending'
 
 export type CompoundBorrowingEntry = {
   asset: ASSETS
@@ -126,7 +127,7 @@ export type LoadContext = {
   aavePositions: { [userChain: string]: AavePosition }
   aaveReserveData: any
 
-  pools: Pool[]
+  pools: (Pool | FluidLendingMarket)[]
 }
 
 export function createLoadContext(): LoadContext {

@@ -1,8 +1,9 @@
 import { ASSETS } from '../constants/constants'
-import type { AssetStats, Deposit, Pool } from '../types'
+import type { AssetStats, Deposit } from '../types'
+import type { LoadContext } from './loadContext'
 import type { FluidMarket } from './processFluid'
 
-export type Market = Pool | FluidMarket
+export type Market = LoadContext['pools'][number] | FluidMarket
 
 export function marketAssets(market: Market) {
   return 'collateral' in market ? market.collateral.map((leg) => leg.asset) : [market.asset]

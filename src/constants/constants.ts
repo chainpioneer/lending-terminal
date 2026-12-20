@@ -405,7 +405,14 @@ export const CHAIN_CONF: {
     assets: { [addr: string]: ASSETS }
     aaveLendingPool: string
     aaveOracle?: string
-    fluid?: { vaultResolver: string; dexResolver: string; vaults: string[] }
+    fluid?: {
+      vaultResolver: string
+      dexResolver: string
+      vaults: string[]
+      lendingResolver: string
+      fTokens: string[]
+      lendingTokensUrl: string
+    }
     merklCampaignsUrl?: string
     compoundBorrowings: string[]
     morpho?: {
@@ -433,6 +440,16 @@ export const CHAIN_CONF: {
     fluid: {
       vaultResolver: '0x6943Ed9E53e3713Bf24a92016984254311772F1A',
       dexResolver: '0x11D80CfF056Cef4F9E6d23da8672fE9873e5cC07',
+      lendingResolver: '0x48D32f49aFeAEC7AE66ad7B9264f446fc11a1569',
+      lendingTokensUrl: 'https://api.fluid.instadapp.io/v2/lending/1/tokens',
+      fTokens: [
+        '0x9Fb7b4477576Fe5B32be4C1843aFB1e55F251B33', // fUSDC
+        '0x5C20B550819128074FD538Edf79791733ccEdd18', // fUSDT
+        '0x6A29A46E21C730DcA1d8b23d637c101cec605C5B', // fGHO
+        '0x15e8c742614b5D8Db4083A41Df1A14F5D2bFB400', // fUSDtb
+        '0x2411802D8BEA09be0aF8fD8D08314a63e706b29C', // fwstETH
+        '0x90551c1795392094FE6D29B758EcCD233cFAa260', // fWETH
+      ],
       vaults: [
         '0x991416539E9DA46db233bCcbaEA38C4f852776D4', // 24 ETH / WBTC
         '0x528CF7DBBff878e02e48E83De5097F8071af768D', // 44 wstETH + ETH / wstETH + ETH

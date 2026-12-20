@@ -17,6 +17,8 @@ try {
         import Abi from './node_modules/ethcall/dist/abi.js';
         import fixture from './scripts/fixtures/fluid-onchain.json';
         import vault24Fixture from './scripts/fixtures/fluid-vault24.json';
+        import lendingFixture from './scripts/fixtures/fluid-lending.json';
+        import lendingAbi from './abi/FluidLendingResolver.json';
         import dexAbi from './abi/FluidDexResolver.json';
         import { Contract } from 'ethcall';
         import { CHAIN_CONF, Chains } from './src/constants/constants';
@@ -133,6 +135,20 @@ try {
         }
         const wallet = nft.owner.toLowerCase();
         const secondWallet = '0x0000000000000000000000000000000000000001';
+        const lending = CHAIN_CONF.MAINNET.fluid;
+        const details = lendingFixture.details.map(v => decode(lendingAbi, 'getFTokenDetails', [v])[0]);
+        assert.deepEqual(lending.fTokens, details.map(t => t.tokenAddress));
+        const [usdc, , gho, , wst] = details;
+        const reward = { type:'supply', rate:'141', endTime:1700000001000, token:{address:gho.asset}, metadata:{source:'merkl', restricted:false} };
+        const rates = details.map(t => ({
+          address: t.tokenAddress.toLowerCase(), assetAddress: t.asset.toLowerCase(),
+          asset: t === wst ? { stakingApr:'332' } : {},
+          rewards: t === gho ? [reward, {...reward, endTime:1700000000000}, {...reward, token:{address:usdc.asset}},
+            {...reward, metadata:{source:'merkl', restricted:true}}, {...reward, token:{address:1}}] : null,
+          totalRate: '99999', // Rates for the lending protocol itself must come from the chain.
+        }));
+        let withLending = false;
+        const underlying = [1000n*10n**6n, 1234567n, 500n*10n**18n, 12n*10n**18n, 2n*10n**18n, 3n*10n**18n];
         const balances = {
           '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48': [12500000n, 1250000n], // Mainnet USDC
           '0xaf88d065e77c8cC2239327C5EDb3A432268e5831': [3000000n, 0n], // Arbitrum USDC
@@ -140,6 +156,14 @@ try {
           '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2': [2n * 10n**18n, null], // Failed WETH read precedes USDC
         };
         setCallHandler((call, chain) => {
+          if (call.name === 'getFTokenDetails' || call.name === 'getUserPosition') {
+            assert.equal(chain, Chains.MAINNET);
+            assert.equal(call.contract.address, lending.lendingResolver);
+            const index = lending.fTokens.indexOf(call.params[0]);
+            if (call.name === 'getFTokenDetails') return details[index];
+            const balance = !withLending ? 0n : call.params[1] === wallet ? underlying[index] : index === 0 ? 50000000n : 0n;
+            return decode(lendingAbi, 'getUserPosition', [[balance*8n/10n,balance,999999999n,0n]])[0];
+          }
           if (call.name === 'positionsNftIdOfUser') return call.params[0] === wallet ? raw.map(p => p[0].nftId) : [];
           if (call.name === 'positionByNftId') return raw.find(p => p[0].nftId === call.params[0]);
           if (call.name === 'getVaultEntireData') return vaults.find(v => v.vault === call.params[0]) ?? null;
@@ -152,20 +176,28 @@ try {
           throw new Error('Unexpected RPC call ' + call.name);
         });
         const originalLog = console.log;
+        const originalWarn = console.warn;
         const originalFetch = globalThis.fetch;
         console.log = () => {};
-        globalThis.fetch = () => { throw new Error('Fluid must not fetch HTTP API data'); };
+        const requests = [];
+        const fetchRates = async url => {
+          requests.push(url);
+          return { ok:true, json:async () => ({data:rates}) };
+        };
+        globalThis.fetch = fetchRates;
         try {
           const result = await load([wallet, secondWallet], chain => {
             if (chain === Chains.MAINNET) assert.ok(recordedCalls.some(b => b.calls.some(c => c.name === 'getDexEntireData')));
           });
           assert.equal(result.fluidPositions.length, 4);
           assert.ok(result.fluidPositions.every(p => p.user === wallet));
-          assert.equal(result.goodPools.length, 5);
+          assert.deepEqual(requests, [lending.lendingTokensUrl]);
+          assert.equal(result.goodPools.length, 11);
+          assert.deepEqual(result.fluidLending, []);
           assert.equal(result.goodPools.filter(p => p.suppliedBN > 0n).length, 4);
           assert.deepEqual(result.poolPlatforms, ['Fluid']);
           assert.deepEqual(result.poolChains, [Chains.MAINNET]);
-          assert.deepEqual(result.poolAssets.sort(), ['ETH','USDC','WBTC','cbBTC','wstETH'].sort());
+          assert.deepEqual(result.poolAssets.sort(), ['ETH','USDC','USDT','GHO','USDtb','WBTC','cbBTC','wstETH'].sort());
           assert.deepEqual(result.portfolioSummary, portfolioSummary(createLoadContext(), positions));
           const pair = result.goodPools.find(p => p.vault === '44');
           assert.deepEqual(marketAssets(pair), ['wstETH', 'ETH']);
@@ -187,6 +219,8 @@ try {
           assert.equal(fluidBatches.length, 4);
           assert.ok(fluidBatches.every(b => b.chain === Chains.MAINNET && b.block === 100000));
           const calls = fluidBatches.flatMap(b => b.calls);
+          assert.equal(calls.filter(c => c.name === 'getFTokenDetails').length, 6);
+          assert.equal(calls.filter(c => c.name === 'getUserPosition').length, 12);
           assert.deepEqual(calls.filter(c => c.name === 'getVaultEntireData').map(c => c.params[0]), [vault24Data[1].vault]);
           assert.equal(calls.filter(c => c.name === 'getDexEntireData').length, Object.keys(dexes).length);
           // With all borrowables disabled, every configured token must still be queried once per wallet.
@@ -205,7 +239,7 @@ try {
           assert.equal(result.usd, '3020.75');
           const idleOnly = await load([secondWallet]);
           assert.deepEqual(idleOnly.fluidPositions, []);
-          assert.equal(idleOnly.goodPools.length, 5);
+          assert.equal(idleOnly.goodPools.length, 11);
           assert.ok(idleOnly.goodPools.every(p => p.suppliedBN === 0n && p.earningsOldUsd === 0 && p.tvlUsd > 0));
           assert.equal(idleOnly.portfolioSummary.positions, 0);
           assert.equal(idleOnly.goodPools.find(p => p.vault === '44').aprNew, pair.aprNew);
@@ -213,18 +247,78 @@ try {
           assert.equal(idleOnly.cumulativeValuesByAsset.USDC.newUserSupplied, 0);
           assert.equal(idleOnly.totalDeposited, '0.00');
           assert.equal(idleOnly.usd, '1.25');
+          withLending = true;
+          const lendingOnly = await load([secondWallet]);
+          assert.equal(lendingOnly.totalDeposited, '50.00');
+          assert.equal(lendingOnly.currentAPR, '4.11');
+          assert.equal(lendingOnly.fluidLending.length, 1);
+          assert.deepEqual(lendingOnly.portfolioSummary, { protocols: 1, chains: 1, assets: 1, positions: 1 });
+          const mixed = await load([wallet, secondWallet]);
+          assert.equal(mixed.fluidLending.length, 6);
+          const pools = Object.fromEntries(mixed.fluidLending.map(p => [p.fToken,p]));
+          for (const [i,t] of details.entries()) {
+            const p = pools[t.symbol];
+            assert.equal(p.borrowable, t.tokenAddress);
+            assert.equal(p.deposits[wallet].bn, underlying[i]);
+            assert.equal(linkToExplorer(p), 'https://etherscan.io/address/' + t.tokenAddress);
+            assert.equal(linkToPool(p), 'https://fluid.io/1/lending/' + p.asset.toLowerCase() + '?mode=deposit');
+          }
+          assert.equal(pools.fUSDC.suppliedBN, 1050000000n);
+          assert.equal(pools.fUSDC.supplied, 1050);
+          assert.equal(pools.fUSDC.tvlUsd, Number(usdc.totalAssets)/1e6);
+          assert.equal(pools.fUSDC.withdrawableUsd, Number(usdc.liquidityUserSupplyData.withdrawable)/1e6);
+          assert.equal(pools.fWETH.asset, 'ETH');
+          assert.equal(pools.fWETH.suppliedUsd, 3000);
+          assert.equal(pools.fUSDT.supplied, 1.234567);
+          assert.equal(pools.fUSDtb.asset, 'USDtb');
+          assert.equal(pools.fUSDtb.suppliedUsd, 12);
+          close(pools.fGHO.aprNew, 8.98);
+          close(pools.fwstETH.aprNew, 3.35);
+          close(pools.fWETH.aprNew, 1.96);
+          const capital = 1050 + 1.234567 + 500 + 12 + 2400 + 3000;
+          const daily = (1050*4.11 + 1.234567*4.11 + 500*8.98 + 12*4.86 + 2400*3.35 + 3000*1.96)/36500;
+          const total = positions.reduce((sum,p) => sum+p.equity,capital);
+          assert.equal(mixed.totalDeposited, total.toFixed(2));
+          assert.equal(mixed.usd, result.usd);
+          close(mixed.netDailyEarningsUsd, result.netDailyEarningsUsd + daily);
+          assert.equal(mixed.currentAPR, ((mixed.netDailyEarningsUsd*36500)/total).toFixed(2));
+          assert.equal(mixed.currentAPR, mixed.maxAPR);
+          assert.equal(mixed.aprWithIdle, ((mixed.netDailyEarningsUsd*36500)/(total+Number(mixed.usd))).toFixed(2));
+          assert.equal(mixed.portfolioSummary.protocols, 1);
+          assert.equal(mixed.portfolioSummary.positions, result.portfolioSummary.positions + 6);
+          close(mixed.chainAggregatedStats.MAINNET.newUserSuppliedUsd, result.chainAggregatedStats.MAINNET.newUserSuppliedUsd + capital);
+          close(mixed.chainAggregatedStats.MAINNET.oldDailyEarningsUsd, result.chainAggregatedStats.MAINNET.oldDailyEarningsUsd + daily);
+          close(mixed.cumulativeValuesByAsset.USDC.newUserSuppliedUsd, result.cumulativeValuesByAsset.USDC.newUserSuppliedUsd + 1050);
+          close(mixed.cumulativeValuesByChains.MAINNET.GHO.currentAPR, 8.98);
+          assert.equal(mixed.suppliedByUser[secondWallet], 50);
+          assert.equal(mixed.suppliedByChainByBorrowableByUser.MAINNET[usdc.tokenAddress][secondWallet].amount, 50);
+          const allocationUsd = r => r.portfolioAllocation.reduce((sum,g) => sum+g.usd,0);
+          close(allocationUsd(mixed), allocationUsd(result) + capital);
+          const warnings = [];
+          console.warn = msg => warnings.push(msg);
+          globalThis.fetch = async () => ({ok:false,status:503});
+          const fallback = await load([wallet, secondWallet]);
+          console.warn = originalWarn;
+          assert.ok(warnings.includes('Using on-chain Fluid lending rates only'));
+          assert.equal(fallback.totalDeposited, mixed.totalDeposited);
+          close(fallback.netDailyEarningsUsd, mixed.netDailyEarningsUsd - (500*1.41+2400*3.32)/36500);
+          assert.equal(fallback.fluidLending.filter(p => p.ratesUnavailable).length, 2);
+          globalThis.fetch = fetchRates;
+          withLending = false;
           // A failed optional market read must leave all wallet-discovered markets and balances intact.
           CHAIN_CONF.MAINNET.fluid.vaults = [secondWallet];
           const partial = await load([wallet]);
-          assert.deepEqual(partial.goodPools.map(p => p.vault).sort(), positions.map(p => p.vault).sort());
+          assert.deepEqual(partial.goodPools.filter(p => p.collateral).map(p => p.vault).sort(), positions.map(p => p.vault).sort());
           assert.equal(partial.totalDeposited, result.totalDeposited);
           assert.equal(partial.netDailyEarningsUsd, result.netDailyEarningsUsd);
         } finally {
           console.log = originalLog;
+          console.warn = originalWarn;
           globalThis.fetch = originalFetch;
         }
         console.log('Idle across all networks, multiple wallets, shared symbols and failed token reads: OK');
         console.log('Fluid markets and positions, empty wallets, T1-T4 shares, signed APR and portfolio accounting: OK');
+        console.log('Fluid Lending: all six fTokens, mixed wallets, underlying units, rewards and API fallback: OK');
       `,
     },
     bundle: true,

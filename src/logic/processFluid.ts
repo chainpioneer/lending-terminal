@@ -205,11 +205,36 @@ function addSupply(map: Record<string, AssetStats>, leg: FluidPosition['supply']
   stats.maxAPR = Number(((stats.maxDailyEarningsUsd * 36500) / stats.newUserSuppliedUsd).toFixed(2))
 }
 
-// Existing Assets and Networks views report gross supplied capital and supply income.
-export function applyFluidPositions(ctx: LoadContext, positions: FluidPosition[]) {
+// Both lending deposits and vault collateral enter the supply breakdowns in underlying units.
+function applySupply(ctx: LoadContext, user: string, leg: FluidLeg) {
   const chain = Chains.MAINNET
   const stats = ctx.chainAggregatedStats[chain]
+  addSupply(ctx.cumulativeValuesByAsset, leg)
+  addSupply(ctx.cumulativeValuesByChains[chain], leg)
+  const chainAssets = (ctx.suppliedByChainByAssetByUser[chain] ??= {})
+  mergeDeposit((ctx.suppliedByAssetByUser[leg.asset] ??= {}), user, leg)
+  mergeDeposit((chainAssets[leg.asset] ??= {}), user, leg)
+  const chainUsers = (ctx.suppliedByChainByUser[chain] ??= {})
+  chainUsers[user] = (chainUsers[user] ?? 0) + leg.usd
+  ctx.suppliedByUser[user] = (ctx.suppliedByUser[user] ?? 0) + leg.usd
+  stats.newUserSuppliedUsd += leg.usd
+  stats.oldDailyEarningsUsd += (leg.usd * leg.apr) / 36500
+  stats.maxDailyEarningsUsd += (leg.usd * leg.apr) / 36500
+  stats.currentAPR = Number(((stats.oldDailyEarningsUsd * 36500) / stats.newUserSuppliedUsd).toFixed(2))
+  stats.maxAPR = Number(((stats.maxDailyEarningsUsd * 36500) / stats.newUserSuppliedUsd).toFixed(2))
+}
+
+export function applyFluidPositions(ctx: LoadContext, positions: FluidPosition[]) {
+  const chain = Chains.MAINNET
   const debts: Record<string, Deposit> = {}
+  for (const pool of ctx.pools) {
+    if (!('fToken' in pool) || !pool.suppliedBN) continue
+    const pools = (ctx.suppliedByChainByBorrowableByUser[chain] ??= {})
+    pools[pool.borrowable] = pool.deposits
+    for (const [user, deposit] of Object.entries(pool.deposits)) {
+      applySupply(ctx, user, { ...deposit, asset: pool.asset, apr: pool.aprNew })
+    }
+  }
   for (const { supply, borrow, user, vaultAddress, supplyBN } of positions) {
     for (const leg of borrow) mergeDeposit(debts, leg.asset, leg)
     if (supplyBN) {
@@ -218,20 +243,7 @@ export function applyFluidPositions(ctx: LoadContext, positions: FluidPosition[]
       mergeDeposit((pools[vaultAddress] ??= {}), user, { bn: supplyBN, amount, usd: value(supply) })
     }
     for (const leg of supply) {
-      if (!leg.bn) continue
-      addSupply(ctx.cumulativeValuesByAsset, leg)
-      addSupply(ctx.cumulativeValuesByChains[chain], leg)
-      const chainAssets = (ctx.suppliedByChainByAssetByUser[chain] ??= {})
-      mergeDeposit((ctx.suppliedByAssetByUser[leg.asset] ??= {}), user, leg)
-      mergeDeposit((chainAssets[leg.asset] ??= {}), user, leg)
-      const chainUsers = (ctx.suppliedByChainByUser[chain] ??= {})
-      chainUsers[user] = (chainUsers[user] ?? 0) + leg.usd
-      ctx.suppliedByUser[user] = (ctx.suppliedByUser[user] ?? 0) + leg.usd
-      stats.newUserSuppliedUsd += leg.usd
-      stats.oldDailyEarningsUsd += (leg.usd * leg.apr) / 36500
-      stats.maxDailyEarningsUsd += (leg.usd * leg.apr) / 36500
-      stats.currentAPR = Number(((stats.oldDailyEarningsUsd * 36500) / stats.newUserSuppliedUsd).toFixed(2))
-      stats.maxAPR = Number(((stats.maxDailyEarningsUsd * 36500) / stats.newUserSuppliedUsd).toFixed(2))
+      if (leg.bn) applySupply(ctx, user, leg)
     }
   }
   return debts

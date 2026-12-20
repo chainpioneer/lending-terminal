@@ -114,7 +114,7 @@ export function fluidVaultUrl(id: string) {
   return `https://fluid.io/1/stats/vaults?id=${id}`
 }
 
-export function linkToPool(pool: { vault: string; platform: string; chain: Chains; stable?: boolean }) {
+export function linkToPool(pool: { vault: string; platform: string; chain: Chains; stable?: boolean; asset?: ASSETS }) {
   switch (pool.platform) {
     case 'Tarot': {
       let chainId
@@ -199,7 +199,9 @@ export function linkToPool(pool: { vault: string; platform: string; chain: Chain
     case 'EXTRA':
       return 'https://app.extrafi.io/lend'
     case 'Fluid':
-      return fluidVaultUrl(pool.vault)
+      return pool.asset
+        ? `https://fluid.io/1/lending/${pool.asset.toLowerCase()}?mode=deposit`
+        : fluidVaultUrl(pool.vault)
     default:
       throw new Error(`Unknown platform ${pool.platform}`)
   }
