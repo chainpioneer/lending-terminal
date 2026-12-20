@@ -24,7 +24,7 @@ try {
         import { CHAIN_CONF, Chains } from './src/constants/constants';
         import { parseFluidPositions, applyFluidPositions, fluidDexAddresses, fluidVaultResolverAbi as vaultAbi,
           buildFluidMarkets } from './src/logic/processFluid';
-        import { marketAssets } from './src/logic/helpers';
+        import { assetFilterKey, marketAssets } from './src/logic/helpers';
         import { formatApr } from './src/utils/formatting';
         import { linkToPool, linkToExplorer, platformImgSrc } from './src/utils/chainMappings';
         import { createLoadContext } from './src/logic/loadContext';
@@ -198,6 +198,7 @@ try {
           assert.deepEqual(result.poolPlatforms, ['Fluid']);
           assert.deepEqual(result.poolChains, [Chains.MAINNET]);
           assert.deepEqual(result.poolAssets.sort(), ['ETH','USDC','USDT','GHO','USDtb','WBTC','cbBTC','wstETH'].sort());
+          assert.deepEqual(['DAI', 'XDAI', 'sDAI'].map(assetFilterKey), ['DAI', 'DAI', 'sDAI']);
           assert.deepEqual(result.portfolioSummary, portfolioSummary(createLoadContext(), positions));
           const pair = result.goodPools.find(p => p.vault === '44');
           assert.deepEqual(marketAssets(pair), ['wstETH', 'ETH']);

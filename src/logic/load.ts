@@ -46,7 +46,7 @@ import { callWithTimeout, getCurrentEthCallProvider, tryWithTimeout, web3EthCall
 import { accumulateDeposit, accumulateUsd, toDeposit } from '../utils/depositUtils'
 import ONE from '../utils/ONE'
 import { getAssetPrice, waitForPrices } from './assetPrices'
-import { formatStats, marketAssets, sortByUserDeposit, sortByUserSimple, type Market } from './helpers'
+import { assetFilterKey, formatStats, marketAssets, sortByUserDeposit, sortByUserSimple, type Market } from './helpers'
 import { createLoadContext } from './loadContext'
 import { buildAavePools, processAaveBalances } from './processAave'
 import { buildCompoundPositions, parseCompoundCall2Data, processCompoundCollateral } from './processCompound'
@@ -1000,7 +1000,7 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
     aprWithIdle,
     aavePositions: ctx.aavePositions,
     chainAggregatedStats: ctx.chainAggregatedStats,
-    poolAssets: [...new Set(goodPools.flatMap(marketAssets))],
+    poolAssets: [...new Set(goodPools.flatMap(marketAssets).map(assetFilterKey))],
     poolChains: [...new Set(goodPools.map((pool) => pool.chain))],
     poolPlatforms: [...new Set(goodPools.map((pool) => pool.platform))],
     usd: usd.toFixed(2),

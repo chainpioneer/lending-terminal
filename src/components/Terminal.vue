@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, type Ref } from 'vue'
 import load from '../logic/load'
-import { marketAssets, type Market } from '../logic/helpers'
+import { assetFilterKey, marketAssets, type Market } from '../logic/helpers'
 import { groupMarketAssets } from '../logic/portfolioAllocation'
 import InputText from 'primevue/inputtext'
 import Button from 'primevue/button'
@@ -86,7 +86,7 @@ const visiblePools = computed<Market[]>(() =>
   (data.value?.goodPools ?? []).filter(
     (pool: Market) =>
       selectedChains.value[pool.chain] &&
-      marketAssets(pool).some((asset) => selectedAssets.value[asset]) &&
+      marketAssets(pool).some((asset) => selectedAssets.value[assetFilterKey(asset)]) &&
       selectedPlatforms.value[pool.platform] &&
       (!onlyMyDeposits.value || pool.suppliedBN > 0),
   ),
@@ -999,7 +999,7 @@ async function handleRedeem(pool: Pool) {
                     class="chip"
                     :class="{ off: !selectedAssets[asset] }"
                     :aria-pressed="!!selectedAssets[asset]"
-                    :title="asset"
+                    :title="asset === ASSETS.DAI ? 'DAI / xDAI' : asset"
                     @click="toggleAssetSelected(asset)"
                   >
                     <img :src="assetImgSrc(asset)" :alt="asset" />

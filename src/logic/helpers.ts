@@ -9,6 +9,10 @@ export function marketAssets(market: Market) {
   return 'collateral' in market ? market.collateral.map((leg) => leg.asset) : [market.asset]
 }
 
+export function assetFilterKey(asset: ASSETS) {
+  return asset === ASSETS.XDAI ? ASSETS.DAI : asset
+}
+
 export function populateCumulativeByAsset(
   cumulativeValuesByAsset: any,
   asset: ASSETS,
