@@ -2,9 +2,11 @@
 import { computed, onMounted, ref, type Ref } from 'vue'
 import load from '../logic/load'
 import { marketAssets, type Market } from '../logic/helpers'
+import { groupMarketAssets } from '../logic/portfolioAllocation'
 import InputText from 'primevue/inputtext'
 import Button from 'primevue/button'
 import Card from 'primevue/card'
+import Checkbox from 'primevue/checkbox'
 import Panel from 'primevue/panel'
 import Tabs from 'primevue/tabs'
 import TabList from 'primevue/tablist'
@@ -71,6 +73,14 @@ const poolAmountInput = ref<{ [borrowable: string]: string }>({})
 const poolTxStatus = ref<{ [borrowable: string]: string }>({})
 
 const hasEthereum = computed(() => !!(window as any).ethereum)
+
+const assetGroups = computed(() =>
+  groupMarketAssets(data.value?.poolAssets ?? []).map(([label, assets]) => ({
+    label,
+    assets,
+    selected: assets.filter((asset) => selectedAssets.value[asset]).length,
+  })),
+)
 
 const visiblePools = computed<Market[]>(() =>
   (data.value?.goodPools ?? []).filter(
@@ -141,6 +151,10 @@ function toggleFilterSelection(key: string, selectedMap: Ref<{ [k: string]: bool
 const toggleChainSelected = (chain: string) => toggleFilterSelection(chain, selectedChains, data.value.poolChains)
 
 const toggleAssetSelected = (asset: string) => toggleFilterSelection(asset, selectedAssets, data.value.poolAssets)
+
+function setAssetGroupSelected(assets: string[], selected: boolean) {
+  for (const asset of assets) selectedAssets.value[asset] = selected
+}
 
 const togglePlatformSelected = (platform: string) =>
   toggleFilterSelection(platform, selectedPlatforms, data.value.poolPlatforms)
@@ -946,23 +960,6 @@ async function handleRedeem(pool: Pool) {
               </div>
             </div>
             <div class="toolbar-group">
-              <span class="toolbar-label">Assets</span>
-              <div class="chips">
-                <button
-                  v-for="asset in data.poolAssets"
-                  :key="asset"
-                  type="button"
-                  class="chip"
-                  :class="{ off: !selectedAssets[asset] }"
-                  :aria-pressed="!!selectedAssets[asset]"
-                  :title="asset"
-                  @click="toggleAssetSelected(asset)"
-                >
-                  <img :src="assetImgSrc(asset)" :alt="asset" />
-                </button>
-              </div>
-            </div>
-            <div class="toolbar-group">
               <span class="toolbar-label">Protocols</span>
               <div class="chips">
                 <button
@@ -982,6 +979,34 @@ async function handleRedeem(pool: Pool) {
             <span class="toolbar-count"
               >{{ visiblePools.length }} {{ visiblePools.length === 1 ? 'pool' : 'pools' }}</span
             >
+            <div v-if="assetGroups.length" class="toolbar-group asset-groups" role="group" aria-label="Assets">
+              <div v-for="{ label, assets, selected } in assetGroups" :key="label" class="flex gap-2">
+                <label class="toolbar-label flex items-center gap-2">
+                  <Checkbox
+                    binary
+                    size="small"
+                    :model-value="selected === assets.length"
+                    :indeterminate="selected > 0 && selected < assets.length"
+                    @update:model-value="setAssetGroupSelected(assets, $event)"
+                  />
+                  {{ label }}
+                </label>
+                <div class="chips" role="group" :aria-label="label">
+                  <button
+                    v-for="asset in assets"
+                    :key="asset"
+                    type="button"
+                    class="chip"
+                    :class="{ off: !selectedAssets[asset] }"
+                    :aria-pressed="!!selectedAssets[asset]"
+                    :title="asset"
+                    @click="toggleAssetSelected(asset)"
+                  >
+                    <img :src="assetImgSrc(asset)" :alt="asset" />
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
 
           <div class="card-grid">
@@ -1576,6 +1601,19 @@ async function handleRedeem(pool: Pool) {
   gap: 0.5rem;
 }
 
+.asset-groups {
+  flex-basis: 100%;
+  gap: 0.75rem 1.5rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--p-content-border-color);
+}
+
+.asset-groups label {
+  align-self: flex-start;
+  min-height: 34px;
+  cursor: pointer;
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;
@@ -1782,6 +1820,10 @@ async function handleRedeem(pool: Pool) {
 @media (max-width: 640px) {
   .toolbar {
     position: static;
+  }
+
+  .asset-groups label {
+    flex: 0 0 7.5rem;
   }
 }
 </style>

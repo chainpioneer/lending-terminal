@@ -2,7 +2,15 @@ import { build } from 'esbuild'
 import assert from 'node:assert/strict'
 
 const result = await build({ entryPoints: ['src/logic/portfolioAllocation.ts'], bundle: true, write: false, platform: 'node', format: 'esm' })
-const { portfolioAllocation, allocationDebtLabel, allocationIdleLabel } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64'))
+const { portfolioAllocation, allocationDebtLabel, allocationIdleLabel, groupMarketAssets } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64'))
+assert.deepEqual(groupMarketAssets(['AERO', 'USDC', 'ETH', 'PT-sUSDE-27NOV2025', 'cbBTC', 'wstETH', 'WBTC']), [
+  ['Bluechips', ['ETH', 'cbBTC', 'WBTC']],
+  ['Stables', ['USDC', 'PT-sUSDE-27NOV2025']],
+  ['Other', ['AERO', 'wstETH']],
+])
+assert.deepEqual(groupMarketAssets(['UNKNOWN']), [['Other', ['UNKNOWN']]])
+assert.deepEqual(groupMarketAssets([]), [])
+
 const empty = portfolioAllocation({}, {})
 assert.deepEqual(empty, [])
 const allocation = portfolioAllocation({

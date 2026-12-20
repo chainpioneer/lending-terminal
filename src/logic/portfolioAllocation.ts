@@ -1,5 +1,7 @@
 import type { LoadContext } from './loadContext'
 
+const ethAssets = ['ETH', 'WETH']
+const btcAssets = ['BTC', 'WBTC', 'cbBTC']
 const stableAssets = new Set([
   'USDC',
   'USDT',
@@ -26,6 +28,20 @@ const stableAssets = new Set([
   'MAI',
 ])
 
+function isStable(asset: string) {
+  return stableAssets.has(asset) || /^PT-(?:eUSDE|sUSDE|USDe|sUSDe|srUSDe|USDG)-/.test(asset)
+}
+
+export function groupMarketAssets(assets: string[]) {
+  const groups: Record<string, string[]> = { Bluechips: [], Stables: [], Other: [] }
+  for (const asset of assets) {
+    if (isStable(asset)) groups.Stables.push(asset)
+    else if (ethAssets.includes(asset) || btcAssets.includes(asset)) groups.Bluechips.push(asset)
+    else groups.Other.push(asset)
+  }
+  return Object.entries(groups).filter(([, assets]) => assets.length > 0)
+}
+
 export function portfolioAllocation(
   supplied: LoadContext['suppliedByAssetByUser'],
   idle: LoadContext['idleBalancesByAssetByUser'],
@@ -39,8 +55,7 @@ export function portfolioAllocation(
   ]
   function add(asset: string, usd: number, side: 'usd' | 'idleUsd' | 'debtUsd') {
     if (!Number.isFinite(usd) || usd <= 0) return
-    const stable = stableAssets.has(asset) || /^PT-(?:eUSDE|sUSDE|USDe|sUSDe|srUSDe|USDG)-/.test(asset)
-    const index = stable ? 0 : ['ETH', 'WETH'].includes(asset) ? 1 : ['BTC', 'WBTC', 'cbBTC'].includes(asset) ? 2 : 3
+    const index = isStable(asset) ? 0 : ethAssets.includes(asset) ? 1 : btcAssets.includes(asset) ? 2 : 3
     groups[index][side] += usd
   }
   for (const [asset, users] of [...Object.entries(supplied), ...Object.entries(idle)]) {
