@@ -1,4 +1,5 @@
 import { Call, Contract } from 'ethcall'
+import { ZeroAddress } from 'ethers'
 import {
   applyFluidPositions,
   buildFluidMarkets,
@@ -25,6 +26,7 @@ import extraLendingPoolAbi from '../../abi/ExtraLendingPool.json' assert { type:
 // getDexEntireData simulates updates; ABI is marked view so ethcall can batch it without sending a transaction.
 import fluidDexResolverAbi from '../../abi/FluidDexResolver.json' assert { type: 'json' }
 import morphoPoolAbi from '../../abi/MorphoPool.json' assert { type: 'json' }
+import revertInterestRateModelAbi from '../../abi/RevertInterestRateModel.json' assert { type: 'json' }
 import revertVaultAbi from '../../abi/revertV3Vault.json' assert { type: 'json' }
 import savingsXDaiAdapterAbi from '../../abi/SavingsXDaiAdapter.json' assert { type: 'json' }
 import sparkVaultAbi from '../../abi/SparkVault.json' assert { type: 'json' }
@@ -226,16 +228,13 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
         }
       })
     }
-    if (conf.revert) {
-      conf.revert.vaults.forEach((address) => {
-        const vault = new Contract(address, revertVaultAbi)
-        calls1.push(vault.asset())
-        calls1.push(vault.vaultInfo())
-        calls1.push(vault.totalSupply())
-        users.forEach((addr) => {
-          calls1.push(vault.balanceOf(addr))
-        })
-      })
+    const revertModelIndices: number[] = []
+    for (const address of conf.revert?.vaults ?? []) {
+      const vault = new Contract(address, revertVaultAbi)
+      revertModelIndices.push(calls1.length)
+      calls1.push(vault.interestRateModel(), vault.vaultInfo(), vault.reserveFactorX32(), vault.asset())
+      calls1.push(vault.maxDeposit(ZeroAddress))
+      for (const user of users) calls1.push(vault.balanceOf(user))
     }
     if (conf.extra) {
       const { lendingPool, reserveIds } = conf.extra
@@ -343,6 +342,18 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
         calls2.push(aaveLendingPool!.getUserEMode(u))
       })
     }
+
+    const revertRateIndices = revertModelIndices.map((index) => {
+      const model = new Contract(call1Data[index], revertInterestRateModelAbi)
+      const rateIndex = calls2.length
+      calls2.push(
+        model.kinkX64(),
+        model.baseRatePerSecondX64(),
+        model.multiplierPerSecondX64(),
+        model.jumpMultiplierPerSecondX64(),
+      )
+      return rateIndex
+    })
 
     const fluidPositionData: FluidPositionData[] = []
     const fluidVaults = new Map<string, VaultData>()
@@ -468,7 +479,13 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
 
     // === Parse revert call1 data ===
     if (conf.revert) {
-      nextCallIndex = parseRevertCall1Data(ctx, chain, conf, users, call1Data, calls1, calls3, nextCallIndex)
+      const rates = revertRateIndices.map((index) => ({
+        kinkX64: call2Data[index],
+        baseRateX64: call2Data[index + 1],
+        multiplierX64: call2Data[index + 2],
+        jumpMultiplierX64: call2Data[index + 3],
+      }))
+      nextCallIndex = parseRevertCall1Data(ctx, chain, conf, users, call1Data, calls1, calls3, nextCallIndex, rates)
     }
 
     // === Extra Finance pools (APR from the rate model, no historical state needed) ===
@@ -586,10 +603,10 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
     }
 
     // Keep one group per address, even when multiple tokens share a symbol.
-    const idleAssets = [nativeAssets[chain] ?? ASSETS.ETH]
+    const idleAssets: [string, ASSETS][] = [[ZeroAddress, nativeAssets[chain] ?? ASSETS.ETH]]
     for (const user of users) calls4.push(getCurrentEthCallProvider(chain).getEthBalance(user))
     for (const [address, asset] of Object.entries(conf.assets)) {
-      idleAssets.push(asset)
+      idleAssets.push([address, asset])
       const token = new Contract(address, borrowableAbi)
       for (const user of users) calls4.push(token.balanceOf(user))
     }
@@ -656,14 +673,17 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
     console.log(vaultBalanceAfterReinvestByVault)
 
     // === Process idle balances ===
-    for (const asset of idleAssets) {
+    for (const [address, asset] of idleAssets) {
       const div = getDiv(asset)
+      let idle: bigint | null = 0n
       for (const user of users) {
         const bn = dataFromCall4[cursor++]
         if (bn == null) {
+          idle = null
           console.warn(`${chain} failed to read idle ${asset} balance for ${user}`)
           continue
         }
+        if (idle !== null) idle += bn
         accumulateDeposit(ctx.idleBalancesByAsset, [asset], bn, div, asset)
         accumulateDeposit(ctx.idleBalancesByChain, [chain, asset], bn, div, asset)
         if (bn > 0n) {
@@ -673,6 +693,10 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
           accumulateUsd(ctx.idleBalancesByUser, [user], usd)
           accumulateUsd(ctx.idleBalancesByChainByUser, [chain, user], usd)
         }
+      }
+      // Only the vault's underlying token is spendable, even when bridged tokens share its symbol.
+      for (const entry of Object.values(ctx.revertPoolInfo[chain])) {
+        if (entry.assetAddress === address) entry.market.idle = idle
       }
     }
 

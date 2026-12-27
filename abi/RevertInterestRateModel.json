@@ -1,0 +1,30 @@
+[
+  {
+    "inputs": [],
+    "name": "kinkX64",
+    "outputs": [{ "name": "", "type": "uint64" }],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "baseRatePerSecondX64",
+    "outputs": [{ "name": "", "type": "uint64" }],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "multiplierPerSecondX64",
+    "outputs": [{ "name": "", "type": "uint64" }],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "jumpMultiplierPerSecondX64",
+    "outputs": [{ "name": "", "type": "uint64" }],
+    "stateMutability": "view",
+    "type": "function"
+  }
+]

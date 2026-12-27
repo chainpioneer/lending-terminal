@@ -1,5 +1,5 @@
 import { ASSETS } from '../constants/constants'
-import { AssetStats, ChainStats, Deposit, Pool } from '../types'
+import { AssetStats, ChainStats, Deposit, Pool, RevertMarket } from '../types'
 import type { FluidLendingMarket } from './processFluidLending'
 
 export type CompoundBorrowingEntry = {
@@ -64,12 +64,11 @@ export type SparkPoolEntry = {
 
 export type RevertPoolEntry = {
   asset: ASSETS
+  assetAddress: string
   supplied: { [user: string]: Deposit }
-  debt: bigint
+  market: RevertMarket
   lent: bigint
-  totalSupply: bigint
   lendExchangeRateX96: bigint
-  apr: number
   aggregatedDeposit: Deposit
 }
 

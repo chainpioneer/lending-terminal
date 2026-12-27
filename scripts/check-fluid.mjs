@@ -28,6 +28,7 @@ try {
         import { formatApr } from './src/utils/formatting';
         import { linkToPool, linkToExplorer, platformImgSrc } from './src/utils/chainMappings';
         import { createLoadContext } from './src/logic/loadContext';
+        import { revertStrategies, revertQuote } from './src/logic/processRevert';
         import { portfolioSummary } from './src/logic/portfolioSummary';
         import { portfolioAllocation } from './src/logic/portfolioAllocation';
         import load from './src/logic/load';
@@ -130,6 +131,8 @@ try {
         const allocation = portfolioAllocation(ctx.suppliedByAssetByUser, {}, [debts]);
         assert.equal(allocation.find(x => x.label === 'BTC').debtUsd, 1000);
         // Run the real loader with deterministic RPC replies to check batch offsets and completion timing.
+        const [revertVault] = CHAIN_CONF.MAINNET.revert.vaults;
+        const otherVault = CHAIN_CONF.ARBITRUM.revert.vaults[0];
         for (const conf of Object.values(CHAIN_CONF)) {
           Object.assign(conf, { borrowables: [], staking: {}, compoundBorrowings: [], aaveLendingPool: '', morpho: undefined, spark: undefined, revert: undefined, extra: undefined });
         }
@@ -166,7 +169,27 @@ try {
           '0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8': [4000000n, 0n], // Arbitrum USDC.e
           '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2': [2n * 10n**18n, null], // Failed WETH read precedes USDC
         };
-        setCallHandler((call, chain) => {
+        setCallHandler((call, chain, block) => {
+          const address = call.contract?.address;
+          if (address === revertVault || address === otherVault) {
+            if (call.name === 'asset') return chain === Chains.ARBITRUM ? '0xaf88d065e77c8cC2239327C5EDb3A432268e5831' : usdc.asset;
+            if (call.name === 'interestRateModel') return address === revertVault ? 'model1' : 'model2';
+            if (call.name === 'balanceOf') return 365000000n;
+            if (call.name === 'reserveFactorX32') return address === revertVault ? 429496729n : 0n;
+            if (call.name === 'maxDeposit') return 500000000n;
+            // 10% annualized over the previous hour.
+            const exchangeRate = block === 100000 ? 2n**96n : 2n**96n * 87600n / 87601n;
+            if (call.name === 'vaultInfo') return address === revertVault
+              ? [900000000n, 940000000n, 50000000n, 10000000n, 0n, exchangeRate]
+              : [800000000n, 990000000n, 200000000n, 10000000n, 0n, exchangeRate];
+          }
+          if (call.name === 'kinkX64') {
+            assert.ok(address === 'model1' || address === 'model2');
+            return address === 'model1' ? 0xe666666666666666n : 0xd99999999999999an;
+          }
+          if (call.name === 'baseRatePerSecondX64') return 0n;
+          if (call.name === 'multiplierPerSecondX64') return 75990465991n;
+          if (call.name === 'jumpMultiplierPerSecondX64') return address === 'model1' ? 1753626138271n : 1169084092181n;
           if (call.contract?.address === metric.dataProvider) {
             assert.equal(call.params[0], metric.pool);
             const bin = call.params.at(-1);
@@ -372,12 +395,127 @@ try {
           assert.deepEqual(partial.goodPools.filter(p => p.collateral).map(p => p.vault).sort(), positions.map(p => p.vault).sort());
           assert.equal(partial.totalDeposited, result.totalDeposited);
           assert.equal(partial.netDailyEarningsUsd, result.netDailyEarningsUsd);
+          // Two Revert models share batches with Fluid. Cash includes reserves, lender TVL excludes them.
+          CHAIN_CONF.MAINNET.revert = { vaults: [revertVault, otherVault] };
+          CHAIN_CONF.ARBITRUM.revert = { vaults: [otherVault] };
+          const combined = await load([wallet, secondWallet]);
+          const first = combined.goodPools.find(p => p.vault === revertVault);
+          const second = combined.goodPools.find(p => p.vault === otherVault && p.chain === Chains.MAINNET);
+          assert.equal(first.revert.idle, 13750000n);
+          assert.equal(combined.goodPools.find(p => p.platform === 'REVERT' && p.chain === Chains.ARBITRUM).revert.idle, 3000000n);
+          assert.deepEqual([first.kink, first.utilization, first.availableToDeposit, first.availableToDepositUsd],
+            [90, 94.74, 50, 50]);
+          assert.deepEqual([second.kink, second.utilization, second.availableToDeposit], [85, 80, 0]);
+          assert.equal(first.tvl, 940);
+          assert.equal(first.supplied, 730);
+          assert.deepEqual([first.aprOld, first.aprNew, first.earningsOld, first.earningsNew, first.earningsNewUsd],
+            [10, 22.08, 0.2, 0.4415, 0.44]);
+          assert.deepEqual([second.aprOld, second.aprNew, second.earningsNew, second.earningsNewUsd],
+            [10, 8.31, 0.1663, 0.17]);
+          assert.equal(revertQuote(first.revert, first.suppliedBN, 50000000n).apr, 9.47); // At kink
+          assert.equal(revertQuote(first.revert, 0n, 100000000n).apr, 8.59); // First deposit, below kink
+          assert.equal(revertQuote(second.revert, second.suppliedBN, -100000000n).apr, 16.72); // Cross kink
+          assert.equal(revertQuote(first.revert, 50000000n, -50000000n).daily, 0);
+          assert.throws(() => revertQuote(first.revert, 0n, -1n), RangeError);
+          assert.throws(() => revertQuote(first.revert, first.suppliedBN, -50000001n), RangeError);
+          assert.throws(() => revertQuote(first.revert, 0n, 500000001n), RangeError);
+          // Compare against getRatesPerSecondX64 on Ethereum for the same cash and debt.
+          const market = { ...first.revert, debt: 689910632625n, balance: 35955895490n, maxDeposit: 4964045304935n };
+          for (const [delta, supply] of [[0n,149116463580n],[50000000000n,60085648321n],[-10000000000n,173638396460n]]) {
+            const net = supply * (2n**32n - 429496729n) / 2n**32n;
+            const quote = revertQuote(market, 20000000000n, delta);
+            close(quote.daily, Number(20000000000n + delta) * Number(net * 86400n) / 2**64);
+          }
+          // A larger budget can make the peak below the kink beat a partial withdrawal above it.
+          const supplied = 75000000000n;
+          assert.ok(revertStrategies(market, supplied).maximum.delta > 500000000000n);
+          const limited = revertStrategies(market, supplied, 50000000000n).maximum;
+          assert.ok(limited.delta < 0n && limited.delta > -market.balance);
+          assert.equal(revertStrategies(market, 0n, 0n).maximum.delta, 0n);
+          assert.equal(revertStrategies(market, 0n, 123456n).maximum.delta, 123456n);
+          assert.equal(revertStrategies(market, 125000000000n).maximum.delta, -market.balance);
+          assert.equal(revertStrategies({...market, debt: 0n}, supplied).maximum.delta, 0n);
+          const split = revertStrategies(market, supplied, 50000000000n, 7).maximum;
+          assert.ok(split.delta < limited.delta);
+          assert.equal(split.inRevert + split.outside, 125000000000n);
+          assert.equal(split.totalDaily, split.daily + Number(split.outside) * 7 / 36500);
+          assert.equal((split.totalDaily / 1e6).toFixed(4), '59.7073');
+          assert.equal((split.gain / 1e6).toFixed(4), '2.9746');
+          const capped = revertStrategies({...market, maxDeposit: 1000000n}, 0n, 5000000n, 7).maximum;
+          assert.equal(capped.outside, 4000000n);
+          assert.equal(revertStrategies(market, 1000000n, 0n, 100).maximum.inRevert, 0n);
+          assert.throws(() => revertStrategies(market, supplied, 0n, -1), RangeError);
+          const position = 32767904430n;
+          const budget = 72999000000n;
+          const plans = revertStrategies(market, position, budget, 9, { riskPremium: 5, retain: 99 });
+          const curve = plans.curve();
+          assert.equal(curve[0].inRevert, 0n);
+          assert.equal(curve.at(-1).inRevert, position + budget);
+          for (const plan of [plans.current, plans.maximum, plans.adjusted, plans.efficient]) {
+            assert.equal(curve.find(p => p.inRevert === plan.inRevert).totalDaily, plan.totalDaily);
+          }
+          for (const [i, p] of curve.entries()) {
+            if (i) assert.ok(p.inRevert > curve[i - 1].inRevert);
+            const outside = position + budget - p.inRevert;
+            assert.equal(p.totalDaily, revertQuote(market, position, p.inRevert - position).daily + Number(outside) * 9 / 36500);
+          }
+          const zoomed = plans.curve(6);
+          assert.equal(zoomed.at(-1).inRevert - zoomed[0].inRevert, (position + budget) / 6n);
+          assert.ok(zoomed.length >= 201);
+          for (const plan of [plans.current, plans.maximum, plans.adjusted, plans.efficient]) {
+            assert.equal(zoomed.find(p => p.inRevert === plan.inRevert).totalDaily, plan.totalDaily);
+          }
+          const closeUp = plans.curve(64);
+          assert.ok(closeUp.some(p => p.inRevert === plans.maximum.inRevert));
+          assert.ok(!closeUp.some(p => p.inRevert === position));
+          assert.equal(revertStrategies(market, 0n, 123456n).curve(4).at(-1).inRevert, 123456n);
+          assert.equal(revertStrategies(market, 0n, 0n).curve(8).length, 1);
+          assert.throws(() => plans.curve(0), RangeError);
+          assert.equal(revertStrategies(market, 0n, 0n).curve().length, 1);
+          assert.equal(plans.adjusted.delta, revertStrategies(market, position, budget, 14).maximum.delta);
+          assert.equal(plans.adjusted.totalDaily, plans.adjusted.daily + Number(plans.adjusted.outside) * 9 / 36500);
+          assert.equal((plans.efficient.totalDaily / 1e6).toFixed(4), '38.2849');
+          assert.equal(revertStrategies(market, position, budget, 9, { retain: 60 }).efficient.inRevert, 0n);
+          const forced = revertStrategies(market, position, budget, 9, { maxExposure: 30000000000n });
+          assert.equal(forced.maximum.inRevert, 30000000000n);
+          assert.ok(forced.maximum.gain < 0);
+          assert.equal(forced.curve().at(-1).inRevert, position);
+          assert.ok(forced.curve().every(p => p.aboveCap === (p.inRevert > 30000000000n)));
+          assert.ok(forced.curve(8).some(p => p.aboveCap));
+          assert.equal(revertStrategies(market, position, budget, 9, { maxExposure: 0n }).maximum.inRevert, 0n);
+          for (const invalid of [{ riskPremium: -1 }, { retain: 101 }, { retain: NaN }, { maxExposure: 0n }]) {
+            assert.throws(() => revertStrategies(market, supplied, budget, 9, invalid), RangeError);
+          }
+          // Exhaustively check small pools on both sides of the kink, including a nonzero base rate.
+          for (const baseRateX64 of [0n, 11112345678n]) {
+            const small = { ...market, debt: 900n, balance: 75n, maxDeposit: 1200n, baseRateX64 };
+            for (const position of [0n, 60n, 150n, 700n]) {
+              for (const apr of [0, 2.75, 7, 40]) {
+                for (const retain of [0, 80, 99.5, 100]) {
+                  const { maximum, adjusted, efficient } = revertStrategies(small, position, 1200n, apr,
+                    { riskPremium: 5, maxExposure: 1300n, retain });
+                  const target = maximum.totalDaily * (retain / 100);
+                  assert.ok(efficient.totalDaily >= target);
+                  for (let d = -75n; d <= 1200n && position + d <= 1300n; d++) {
+                    if (position + d < 0n) continue;
+                    const total = revertQuote(small, position, d).daily + Number(1200n - d) * apr / 36500;
+                    assert.ok(total <= maximum.totalDaily + 1e-12);
+                    assert.ok(total - Number(d) * 5 / 36500 <= adjusted.totalDaily - Number(adjusted.delta) * 5 / 36500 + 1e-12);
+                    if (d < efficient.delta) assert.ok(total < target);
+                  }
+                }
+              }
+            }
+          }
+          close(combined.netDailyEarningsUsd, partial.netDailyEarningsUsd + 0.6);
+          assert.equal(combined.fluidPositions.length, 4);
         } finally {
           console.log = originalLog;
           console.warn = originalWarn;
           globalThis.fetch = originalFetch;
         }
         console.log('Idle across all networks, multiple wallets, shared symbols and failed token reads: OK');
+        console.log('Revert quotes, alternative APR, risk premium, exposure limits and minimum capital: OK');
         console.log('Metric LPs, shared bins, one-sided balances, allocation and API fallback: OK');
         console.log('Fluid markets and positions, empty wallets, T1-T4 shares, signed APR and portfolio accounting: OK');
         console.log('Fluid Lending: all six fTokens, mixed wallets, underlying units, rewards and API fallback: OK');
@@ -404,10 +542,12 @@ try {
               export const setCallHandler = fn => { handler = fn; };
               export const callWithTimeout = async (chain, calls, block) => {
                 recordedCalls.push({ chain, calls, block });
-                return calls.map(call => handler(call, chain));
+                return calls.map(call => handler(call, chain, block));
               };
               export const tryWithTimeout = callWithTimeout;
-              export const web3EthCall = async () => ({ number: 100000n, timestamp: 1700000000n });
+              export const web3EthCall = async (_, method, [block]) => ({
+                number: 100000n, timestamp: block === 'latest' ? 1700000000n : 1699996400n
+              });
               export const getCurrentEthCallProvider = () => ({ getEthBalance: user => ({ name: 'ethBalance', params: [user] }) });
             `,
             loader: 'js',

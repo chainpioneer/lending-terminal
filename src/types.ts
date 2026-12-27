@@ -28,7 +28,23 @@ export type ChainStats = {
   maxAPR: number
 }
 
+export type RevertRates = {
+  kinkX64: bigint
+  baseRateX64: bigint
+  multiplierX64: bigint
+  jumpMultiplierX64: bigint
+}
+
+export type RevertMarket = RevertRates & {
+  debt: bigint
+  balance: bigint
+  maxDeposit: bigint
+  idle: bigint | null
+  reserveFactorX32: bigint
+}
+
 export type Pool = {
+  revert?: RevertMarket
   borrowable: string
   platform: string
   supplied: number

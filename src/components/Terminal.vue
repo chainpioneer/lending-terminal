@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, type Ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, type Ref } from 'vue'
 import load from '../logic/load'
 import { assetFilterKey, marketAssets, type Market } from '../logic/helpers'
 import { groupMarketAssets } from '../logic/portfolioAllocation'
@@ -52,6 +52,7 @@ import PortfolioAllocation from './PortfolioAllocation.vue'
 
 defineProps<{ msg: string }>()
 
+const RevertSimulation = defineAsyncComponent(() => import('./RevertSimulation.vue'))
 const fetchingData = ref(false)
 const fetchError = ref('')
 const pendingChains = ref<string[]>([])
@@ -1141,6 +1142,9 @@ async function handleRedeem(pool: Pool) {
                     <span class="text-positive" v-if="pool.stakingAPR > 0"
                       >+{{ pool.stakingAPR }}% ({{ pool.stakingRewardAsset }})</span
                     >
+                    <small v-if="pool.platform === 'REVERT'" class="text-secondary">
+                      Recent APR → APR at current utilization
+                    </small>
                   </div>
                   <StatWithBreakdown
                     label="Supplied"
@@ -1213,6 +1217,12 @@ async function handleRedeem(pool: Pool) {
                   <StatWithBreakdown label="TVL"
                     >{{ formatCompact(pool.tvl) }} ({{ toUSDCompact(pool.tvlUsd) }})</StatWithBreakdown
                   >
+                  <RevertSimulation
+                    v-if="pool.revert"
+                    :market="pool.revert"
+                    :supplied="pool.suppliedBN"
+                    :asset="pool.asset"
+                  />
                 </template>
               </template>
               <template #footer>
@@ -1227,7 +1237,7 @@ async function handleRedeem(pool: Pool) {
                     rel="noopener"
                   />
                   <Button
-                    v-if="hasEthereum && 'earningsNewUsd' in pool && pool.earningsNewUsd > pool.earningsOldUsd"
+                    v-if="hasEthereum && isImpermaxOrTarot(pool) && pool.earningsNewUsd > pool.earningsOldUsd"
                     @click="handleSyncOrConnect(pool)"
                     :label="syncButtonLabel(pool)"
                   />
