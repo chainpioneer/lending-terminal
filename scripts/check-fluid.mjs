@@ -148,6 +148,17 @@ try {
           totalRate: '99999', // Rates for the lending protocol itself must come from the chain.
         }));
         let withLending = false;
+        // Metric WETH/USDC, Ethereum block 26723665. Both positions use bins -2 and 1.
+        const metric = CHAIN_CONF.MAINNET.metric;
+        const provider = '0x27BE1f587B23a1a4776E0E26Fa7e9f5EEd8eC459';
+        const metricShares = {
+          '834350183432447991468547': [915846456126745094n, 1226039844746773562n],
+          '314299717585091165636038': [9158501191535563385640n, 12262231648618205865330n],
+        };
+        const rows = Object.keys(metricShares).map(salt => ({
+          poolAddress: metric.pool, provider, salt, bins: [{binIdx:'-2'}, {binIdx:'1'}],
+          token0Amount: '0', token1Amount: '0', // Only on-chain balances count.
+        }));
         const underlying = [1000n*10n**6n, 1234567n, 500n*10n**18n, 12n*10n**18n, 2n*10n**18n, 3n*10n**18n];
         const balances = {
           '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48': [12500000n, 1250000n], // Mainnet USDC
@@ -156,6 +167,16 @@ try {
           '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2': [2n * 10n**18n, null], // Failed WETH read precedes USDC
         };
         setCallHandler((call, chain) => {
+          if (call.contract?.address === metric.dataProvider) {
+            assert.equal(call.params[0], metric.pool);
+            const bin = call.params.at(-1);
+            assert.ok(bin === -2 || bin === 1);
+            if (call.name === 'binState') return bin === -2 ? [0n, 68707090521901366049623n] : [43526555222090454075n, 0n];
+            if (call.name === 'binTotalShares') return bin === -2 ? 62925397066347706283279n : 84182742538292897908319n;
+            assert.equal(call.name, 'positionBinShares');
+            assert.equal(call.params[1], provider.toLowerCase());
+            return metricShares[call.params[2]][bin === -2 ? 0 : 1];
+          }
           if (call.name === 'getFTokenDetails' || call.name === 'getUserPosition') {
             assert.equal(chain, Chains.MAINNET);
             assert.equal(call.contract.address, lending.lendingResolver);
@@ -179,7 +200,13 @@ try {
         const originalFetch = globalThis.fetch;
         console.log = () => {};
         const requests = [];
+        const metricRequests = [];
         const fetchRates = async url => {
+          if (url.startsWith('https://api.metric.xyz/')) {
+            metricRequests.push(url);
+            return { ok:true, json:async () => url.includes(provider.toLowerCase())
+              ? [...rows, rows[0], {poolAddress:secondWallet}] : [] };
+          }
           requests.push(url);
           return { ok:true, json:async () => ({data:rates}) };
         };
@@ -191,6 +218,8 @@ try {
           assert.equal(result.fluidPositions.length, 4);
           assert.ok(result.fluidPositions.every(p => p.user === wallet));
           assert.deepEqual(requests, [lending.lendingTokensUrl]);
+          assert.equal(metricRequests.length, 2);
+          assert.equal(result.metricUnavailable, false);
           assert.equal(result.goodPools.length, 11);
           assert.deepEqual(result.fluidLending, []);
           assert.equal(result.goodPools.filter(p => p.suppliedBN > 0n).length, 4);
@@ -250,6 +279,34 @@ try {
           assert.equal(idleOnly.cumulativeValuesByAsset.USDC.newUserSupplied, 0);
           assert.equal(idleOnly.totalDeposited, '0.00');
           assert.equal(idleOnly.usd, '1.25');
+          const beforeMetric = recordedCalls.length;
+          const lp = await load([provider.toLowerCase(), secondWallet]);
+          const batches = recordedCalls.slice(beforeMetric).filter(b => b.chain === Chains.MAINNET);
+          assert.equal(batches.length, 4);
+          assert.equal(batches.at(-1).calls.filter(c => c.contract?.address === metric.dataProvider).length, 8);
+          assert.deepEqual(lp.metricPositions.map(p => p.supply.map(l => l.bn)), [
+            [633921982080578n, 999996n], [6340167674590337953n, 9999999995n],
+          ]);
+          assert.deepEqual(lp.portfolioSummary, { protocols:1, chains:1, positions:2, assets:2 });
+          const lpUsd = 10000.999991 + 6340.801596572419;
+          assert.equal(lp.totalDeposited, lpUsd.toFixed(2));
+          assert.equal(lp.netDailyEarningsUsd, 0);
+          close(lp.suppliedByUser[provider.toLowerCase()], lpUsd);
+          close(lp.chainAggregatedStats.MAINNET.newUserSuppliedUsd, lpUsd);
+          close(lp.cumulativeValuesByAsset.USDC.newUserSupplied, 10000.999991);
+          close(lp.cumulativeValuesByChains.MAINNET.ETH.newUserSuppliedUsd, 6340.801596572419);
+          close(lp.portfolioAllocation.find(g => g.label === 'Stables').usd, 10000.999991 + Number(lp.usd));
+          close(lp.portfolioAllocation.find(g => g.label === 'ETH').usd, 6340.801596572419);
+          metricShares[rows[0].salt][0] = null;
+          const incomplete = await load([provider.toLowerCase()]);
+          assert.equal(incomplete.metricUnavailable, true);
+          assert.deepEqual(incomplete.metricPositions, [lp.metricPositions[1]]);
+          metricShares[rows[0].salt] = [0n, 0n];
+          metricShares[rows[1].salt][0] = 0n;
+          const oneSided = await load([provider.toLowerCase()]);
+          assert.equal(oneSided.metricPositions.length, 1);
+          assert.equal(oneSided.portfolioSummary.assets, 1);
+          assert.equal(oneSided.totalDeposited, '6340.17');
           withLending = true;
           const lendingOnly = await load([secondWallet]);
           assert.equal(lendingOnly.totalDeposited, '50.00');
@@ -301,6 +358,7 @@ try {
           console.warn = msg => warnings.push(msg);
           globalThis.fetch = async () => ({ok:false,status:503});
           const fallback = await load([wallet, secondWallet]);
+          assert.equal(fallback.metricUnavailable, true);
           console.warn = originalWarn;
           assert.ok(warnings.includes('Using on-chain Fluid lending rates only'));
           assert.equal(fallback.totalDeposited, mixed.totalDeposited);
@@ -320,6 +378,7 @@ try {
           globalThis.fetch = originalFetch;
         }
         console.log('Idle across all networks, multiple wallets, shared symbols and failed token reads: OK');
+        console.log('Metric LPs, shared bins, one-sided balances, allocation and API fallback: OK');
         console.log('Fluid markets and positions, empty wallets, T1-T4 shares, signed APR and portfolio accounting: OK');
         console.log('Fluid Lending: all six fTokens, mixed wallets, underlying units, rewards and API fallback: OK');
       `,

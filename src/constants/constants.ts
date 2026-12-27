@@ -405,6 +405,7 @@ export const CHAIN_CONF: {
     assets: { [addr: string]: ASSETS }
     aaveLendingPool: string
     aaveOracle?: string
+    metric?: { pool: string; dataProvider: string }
     fluid?: {
       vaultResolver: string
       dexResolver: string
@@ -437,6 +438,10 @@ export const CHAIN_CONF: {
   }
 } = {
   [Chains.MAINNET]: {
+    metric: {
+      pool: '0xE9c19e5Bd10E5096519fe1D2a9D783F79B8211Da', // WETH / USDC
+      dataProvider: '0x9831026ce8D3C797D629A34D3200195194861116',
+    },
     fluid: {
       vaultResolver: '0x6943Ed9E53e3713Bf24a92016984254311772F1A',
       dexResolver: '0x11D80CfF056Cef4F9E6d23da8672fE9873e5cC07',

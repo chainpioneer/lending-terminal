@@ -1,0 +1,95 @@
+[
+  {
+    "type": "function",
+    "name": "binState",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [
+      {
+        "type": "address",
+        "name": "pool"
+      },
+      {
+        "type": "int16",
+        "name": "binIdx"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint104",
+        "name": "token0BalanceScaled"
+      },
+      {
+        "type": "uint104",
+        "name": "token1BalanceScaled"
+      },
+      {
+        "type": "uint16",
+        "name": "lengthE6"
+      },
+      {
+        "type": "uint16",
+        "name": "addFeeBuyE6"
+      },
+      {
+        "type": "uint16",
+        "name": "addFeeSellE6"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "binTotalShares",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [
+      {
+        "type": "address",
+        "name": "pool"
+      },
+      {
+        "type": "int16",
+        "name": "binIdx"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "positionBinShares",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [
+      {
+        "type": "address",
+        "name": "pool"
+      },
+      {
+        "type": "address",
+        "name": "owner"
+      },
+      {
+        "type": "uint80",
+        "name": "salt"
+      },
+      {
+        "type": "int16",
+        "name": "bin"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  }
+]

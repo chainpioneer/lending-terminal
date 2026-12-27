@@ -92,8 +92,9 @@ const visiblePools = computed<Market[]>(() =>
   ),
 )
 
-const hasLendingPositions = computed(
+const hasPositions = computed(
   () =>
+    !!data.value?.metricPositions?.length ||
     !!data.value?.fluidLending?.length ||
     !!data.value?.fluidPositions?.length ||
     Object.keys(data.value?.aavePositions ?? {}).length > 0 ||
@@ -395,9 +396,13 @@ async function handleRedeem(pool: Pool) {
         />
       </div>
       <p v-if="fetchError" role="alert">{{ fetchError }}</p>
+      <p v-if="data?.metricUnavailable" role="alert">
+        Some Metric WETH/USDC positions could not be checked. Portfolio totals may be incomplete.
+      </p>
       <p v-if="fetchingData" class="fetch-status">Fetching: {{ pendingChains.join(', ') || 'finalizing...' }}</p>
       <p class="text-secondary">
-        Paste EVM addresses and fetch. No wallet connection needed. Only configured markets are tracked.
+        Paste EVM addresses and fetch. No wallet connection needed. Only configured markets are tracked. Each address is
+        also sent to Metric to find WETH/USDC LP positions.
         <a
           href="https://github.com/chainpioneer/lending-terminal#supported-protocols-and-networks"
           target="_blank"
@@ -482,8 +487,11 @@ async function handleRedeem(pool: Pool) {
             />
           </div>
           <p class="text-secondary composition-note">
-            Tracked positions only. Each market + asset counts once across wallets; supply and debt are combined. Idle
-            balances excluded.
+            Lending positions count once per market and asset across wallets. Idle balances are excluded.
+            <template v-if="data.metricPositions.length">
+              Each Metric LP counts once. Its underlying tokens are included in capital and allocation. APR and daily
+              earnings exclude Metric trading returns.
+            </template>
           </p>
           <PortfolioAllocation :allocation="data.portfolioAllocation" />
           <div class="kpi-grid">
@@ -554,10 +562,31 @@ async function handleRedeem(pool: Pool) {
       </TabPanel>
 
       <TabPanel v-if="data" value="positions">
-        <p v-if="!hasLendingPositions" class="empty">
-          No active Aave, Compound or Fluid positions loaded. Vault and pool deposits are available in Opportunities.
+        <p v-if="!hasPositions" class="empty">
+          No active Aave, Compound, Fluid or Metric positions loaded. Other deposits are available in Opportunities.
         </p>
         <div class="card-grid">
+          <Card v-for="p in data.metricPositions" :key="p.user + ':' + p.salt" class="card-stat">
+            <template #title>
+              <a :href="`https://app.metric.xyz/pool/1/${p.pool}`" target="_blank" rel="noopener">
+                Metric · WETH/USDC ↗
+              </a>
+            </template>
+            <template #subtitle>
+              Ethereum · LP #{{ p.salt }}<br /><span class="mono">{{ p.user }}</span>
+            </template>
+            <template #content>
+              <StatWithBreakdown
+                v-for="leg in p.supply"
+                :key="leg.asset"
+                :label="leg.asset === ASSETS.ETH ? 'WETH' : leg.asset"
+              >
+                {{ formatTokenAmount(leg.amount) }} ({{ toUSDCurrency(leg.usd) }}) ·
+                {{ ((leg.usd / p.usd) * 100).toFixed(1) }}%
+              </StatWithBreakdown>
+              <StatWithBreakdown label="LP value">{{ toUSDCurrency(p.usd) }}</StatWithBreakdown>
+            </template>
+          </Card>
           <template v-for="pool in data.fluidLending" :key="pool.borrowable">
             <Card v-for="(deposit, user) in pool.deposits" :key="user" class="card-stat">
               <template #title>

@@ -1,10 +1,12 @@
 import type { FluidPosition } from './processFluid'
 import type { LoadContext } from './loadContext'
+import type { MetricPosition } from './processMetric'
 
-// A position is a market + asset, merged across wallets and supply/borrow sides.
+// Lending merges by market + asset. Each Metric LP owns both legs under one owner and salt.
 export function portfolioSummary(
   ctx: Pick<LoadContext, 'pools' | 'aavePositions' | 'compoundBorrowingInfo'>,
   fluid: FluidPosition[] = [],
+  metric: MetricPosition[] = [],
 ) {
   const protocols = new Set<string>()
   const chains = new Set<string>()
@@ -40,6 +42,12 @@ export function portfolioSummary(
     for (const leg of [...position.supply, ...position.borrow]) {
       if (leg.bn > 0n) add('Fluid', 'MAINNET', position.vault, leg.asset)
     }
+  }
+  for (const { pool, user, salt, supply } of metric) {
+    protocols.add('Metric')
+    chains.add('MAINNET')
+    positions.add(`Metric:${pool}:${user}:${salt}`)
+    for (const leg of supply) if (leg.bn) assets.add(leg.asset)
   }
   return { protocols: protocols.size, chains: chains.size, assets: assets.size, positions: positions.size }
 }

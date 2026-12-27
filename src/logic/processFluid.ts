@@ -1,8 +1,9 @@
 import { getAddress } from 'ethers'
 import resolverAbi from '../../abi/FluidVaultResolver.json' assert { type: 'json' }
 import { ASSETS, CHAIN_CONF, Chains, getDiv } from '../constants/constants'
-import type { AssetStats, Deposit } from '../types'
+import type { Deposit } from '../types'
 import { getAssetPrice } from './assetPrices'
+import { applyMainnetSupply, mergeDeposit } from './helpers'
 import type { LoadContext } from './loadContext'
 
 const positionOutputs = resolverAbi.find((method) => method.name === 'positionByNftId')!.outputs
@@ -182,55 +183,6 @@ export function buildFluidMarkets(
 
 export type FluidMarket = ReturnType<typeof buildFluidMarkets>[number]
 
-function mergeDeposit(map: Record<string, Deposit>, key: string, leg: Deposit) {
-  const entry = (map[key] ??= { bn: 0n, amount: 0, usd: 0 })
-  entry.bn += leg.bn
-  entry.amount += leg.amount
-  entry.usd += leg.usd
-}
-
-function addSupply(map: Record<string, AssetStats>, leg: FluidPosition['supply'][number]) {
-  const stats = (map[leg.asset] ??= {
-    oldUserSupplied: 0,
-    newUserSupplied: 0,
-    newUserSuppliedUsd: 0,
-    oldDailyEarnings: 0,
-    oldDailyEarningsUsd: 0,
-    newDailyEarnings: 0,
-    maxDailyEarnings: 0,
-    maxDailyEarningsUsd: 0,
-    currentAPR: 0,
-    maxAPR: 0,
-  })
-  stats.newUserSupplied += leg.amount
-  stats.newUserSuppliedUsd += leg.usd
-  stats.oldDailyEarnings += (leg.amount * leg.apr) / 36500
-  stats.maxDailyEarnings += (leg.amount * leg.apr) / 36500
-  stats.oldDailyEarningsUsd += (leg.usd * leg.apr) / 36500
-  stats.maxDailyEarningsUsd += (leg.usd * leg.apr) / 36500
-  stats.currentAPR = Number(((stats.oldDailyEarningsUsd * 36500) / stats.newUserSuppliedUsd).toFixed(2))
-  stats.maxAPR = Number(((stats.maxDailyEarningsUsd * 36500) / stats.newUserSuppliedUsd).toFixed(2))
-}
-
-// Both lending deposits and vault collateral enter the supply breakdowns in underlying units.
-function applySupply(ctx: LoadContext, user: string, leg: FluidLeg) {
-  const chain = Chains.MAINNET
-  const stats = ctx.chainAggregatedStats[chain]
-  addSupply(ctx.cumulativeValuesByAsset, leg)
-  addSupply(ctx.cumulativeValuesByChains[chain], leg)
-  const chainAssets = (ctx.suppliedByChainByAssetByUser[chain] ??= {})
-  mergeDeposit((ctx.suppliedByAssetByUser[leg.asset] ??= {}), user, leg)
-  mergeDeposit((chainAssets[leg.asset] ??= {}), user, leg)
-  const chainUsers = (ctx.suppliedByChainByUser[chain] ??= {})
-  chainUsers[user] = (chainUsers[user] ?? 0) + leg.usd
-  ctx.suppliedByUser[user] = (ctx.suppliedByUser[user] ?? 0) + leg.usd
-  stats.newUserSuppliedUsd += leg.usd
-  stats.oldDailyEarningsUsd += (leg.usd * leg.apr) / 36500
-  stats.maxDailyEarningsUsd += (leg.usd * leg.apr) / 36500
-  stats.currentAPR = Number(((stats.oldDailyEarningsUsd * 36500) / stats.newUserSuppliedUsd).toFixed(2))
-  stats.maxAPR = Number(((stats.maxDailyEarningsUsd * 36500) / stats.newUserSuppliedUsd).toFixed(2))
-}
-
 export function applyFluidPositions(ctx: LoadContext, positions: FluidPosition[]) {
   const chain = Chains.MAINNET
   const debts: Record<string, Deposit> = {}
@@ -239,7 +191,7 @@ export function applyFluidPositions(ctx: LoadContext, positions: FluidPosition[]
     const pools = (ctx.suppliedByChainByBorrowableByUser[chain] ??= {})
     pools[pool.borrowable] = pool.deposits
     for (const [user, deposit] of Object.entries(pool.deposits)) {
-      applySupply(ctx, user, { ...deposit, asset: pool.asset, apr: pool.aprNew })
+      applyMainnetSupply(ctx, user, { ...deposit, asset: pool.asset, apr: pool.aprNew })
     }
   }
   for (const { supply, borrow, user, vaultAddress, supplyBN } of positions) {
@@ -250,7 +202,7 @@ export function applyFluidPositions(ctx: LoadContext, positions: FluidPosition[]
       mergeDeposit((pools[vaultAddress] ??= {}), user, { bn: supplyBN, amount, usd: value(supply) })
     }
     for (const leg of supply) {
-      if (leg.bn) applySupply(ctx, user, leg)
+      if (leg.bn) applyMainnetSupply(ctx, user, leg)
     }
   }
   return debts

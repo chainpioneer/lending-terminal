@@ -13,6 +13,7 @@ import {
 import { buildFluidLendingMarkets, fetchFluidLendingRates, fluidLendingCalls } from './processFluidLending'
 import { portfolioSummary } from './portfolioSummary'
 import { portfolioAllocation } from './portfolioAllocation'
+import { prepareMetric, type MetricPosition } from './processMetric'
 
 import interestRateModelAbi from '../../abi/AAVEInterestRateModel.json' assert { type: 'json' }
 import aaveLendingPoolAbi from '../../abi/AAVELendingPool.json' assert { type: 'json' }
@@ -46,7 +47,15 @@ import { callWithTimeout, getCurrentEthCallProvider, tryWithTimeout, web3EthCall
 import { accumulateDeposit, accumulateUsd, toDeposit } from '../utils/depositUtils'
 import ONE from '../utils/ONE'
 import { getAssetPrice, waitForPrices } from './assetPrices'
-import { assetFilterKey, formatStats, marketAssets, sortByUserDeposit, sortByUserSimple, type Market } from './helpers'
+import {
+  applyMainnetSupply,
+  assetFilterKey,
+  formatStats,
+  marketAssets,
+  sortByUserDeposit,
+  sortByUserSimple,
+  type Market,
+} from './helpers'
 import { createLoadContext } from './loadContext'
 import { buildAavePools, processAaveBalances } from './processAave'
 import { buildCompoundPositions, parseCompoundCall2Data, processCompoundCollateral } from './processCompound'
@@ -82,6 +91,8 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
   const ctx = createLoadContext()
   const fluidPositions: FluidPosition[] = []
   const fluidMarkets: FluidMarket[] = []
+  let metricPositions: MetricPosition[] = []
+  let metricUnavailable = false
 
   const chains = Object.keys(CHAIN_CONF) as Chains[]
 
@@ -234,11 +245,12 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
       users.forEach((addr) => calls1.push(pool.getPositionStatus(reserveIds, addr)))
     }
     const fluidResolver = conf.fluid ? new Contract(conf.fluid.vaultResolver, fluidVaultResolverAbi) : undefined
-    const fluidUsers = [...new Map(users.map((user) => [user.toLowerCase(), user])).values()]
+    const uniqueUsers = [...new Map(users.map((user) => [user.toLowerCase(), user])).values()]
+    const metricDiscovery = conf.metric && prepareMetric(conf.metric, uniqueUsers)
     const fluidCall1Index = calls1.length
-    if (fluidResolver) calls1.push(...fluidUsers.map((user) => fluidResolver.positionsByUser(user)))
+    if (fluidResolver) calls1.push(...uniqueUsers.map((user) => fluidResolver.positionsByUser(user)))
     const lendingIndex = calls1.length
-    if (conf.fluid) calls1.push(...fluidLendingCalls(conf.fluid, fluidUsers))
+    if (conf.fluid) calls1.push(...fluidLendingCalls(conf.fluid, uniqueUsers))
     console.log('calling call1', chain)
 
     const [call1Data, lendingRates] = await Promise.all([
@@ -247,7 +259,13 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
     ])
     if (conf.fluid) {
       ctx.pools.push(
-        ...buildFluidLendingMarkets(conf.fluid, fluidUsers, call1Data.slice(lendingIndex), lendingRates, blockTimestamp),
+        ...buildFluidLendingMarkets(
+          conf.fluid,
+          uniqueUsers,
+          call1Data.slice(lendingIndex),
+          lendingRates,
+          blockTimestamp,
+        ),
       )
     }
     console.log('calling call1 success', chain)
@@ -331,7 +349,7 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
     const fluidVaultIndex = calls2.length
     if (conf.fluid && fluidResolver) {
       const { vaults: configuredVaults } = conf.fluid
-      fluidUsers.forEach((owner, i) => {
+      uniqueUsers.forEach((owner, i) => {
         const [positions, vaults]: [FluidPositionData[0][], VaultData[]] = call1Data[fluidCall1Index + i]
         if (positions.length !== vaults.length) throw new Error('Mismatched Fluid positions and vaults')
         positions.forEach(({ nftId, supply, borrow }, j) => {
@@ -583,13 +601,24 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
       ? fluidDexes.map((dex) => new Contract(conf.fluid!.dexResolver, fluidDexResolverAbi).getDexEntireData(dex))
       : []
     const fluidCall4Index = calls4.length + lendingProtocolCalls.length
+    const metric = await metricDiscovery
     const dataFromCall4 = await tryWithTimeout(
       chain,
-      [...calls4, ...lendingProtocolCalls, ...fluidDexCalls],
+      [...calls4, ...lendingProtocolCalls, ...fluidDexCalls, ...(metric?.calls ?? [])],
       currentBlockNumber,
       undefined,
       '0xcA11bde05977b3631167028862bE2a173976CA11',
     )
+    if (metric) {
+      try {
+        const { positions, unavailable } = metric.parse(dataFromCall4.slice(fluidCall4Index + fluidDexCalls.length))
+        metricPositions = positions
+        metricUnavailable = unavailable
+      } catch (error) {
+        metricUnavailable = true
+        console.warn('Metric position data unavailable', error)
+      }
+    }
     if (conf.fluid) {
       const dexes = Object.fromEntries(fluidDexes.map((dex, i) => [dex, dataFromCall4[fluidCall4Index + i]]))
       const positions = parseFluidPositions(fluidPositionData, dexes)
@@ -838,6 +867,10 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
 
   // === Sort and filter ===
   const fluidDebts = applyFluidPositions(ctx, fluidPositions)
+  for (const { user, supply, usd } of metricPositions) {
+    for (const leg of supply) if (leg.bn) applyMainnetSupply(ctx, user, leg)
+    totalDeposited += usd
+  }
   const fluidLending = ctx.pools.filter((pool) => 'fToken' in pool)
   for (const pool of fluidLending) {
     totalDeposited += pool.suppliedUsd
@@ -945,7 +978,9 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
     goodPools,
     fluidPositions,
     fluidLending: fluidLending.filter((pool) => pool.suppliedBN > 0n),
-    portfolioSummary: portfolioSummary(ctx, fluidPositions),
+    metricPositions,
+    metricUnavailable,
+    portfolioSummary: portfolioSummary(ctx, fluidPositions, metricPositions),
     portfolioAllocation: portfolioAllocation(ctx.suppliedByAssetByUser, ctx.idleBalancesByAssetByUser, [
       ctx.aaveVDBalancesByAsset,
       ctx.compoundDebtByAsset,
