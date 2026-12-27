@@ -11,9 +11,11 @@ You are integrating **$1** on **$2** chain with contract address **$3** into thi
 
 ## Architecture Overview
 
+**Integrations must not increase the number of RPC requests per portfolio load.** Reuse existing results and add contract reads to the existing Multicall3 batches (`call1`–`call4`) at the correct block. Do not add standalone RPC calls, extra batches or per-wallet requests. Verify the request count before and after the change with the same wallets and networks.
+
 This app tracks user positions across multiple DeFi lending protocols. It uses ethcall (multicall batching) to fetch on-chain data in 4 batched calls per chain:
-- **call1** (current block): Protocol state + user balances
-- **call2** (current block): Collateral/AAVE data (only for Impermax/Compound/AAVE)
+- **call1** (current block): Protocol state, user balances and Fluid positions with vault data
+- **call2** (current block): Collateral, Compound, Aave and configured Fluid vaults missing from call1
 - **call3** (past block): Historical state for APR calculation
 - **call4** (current block): Idle balances, LP data, lending protocol details
 
@@ -219,7 +221,7 @@ if (conf.newProtocol) {
 
 2. **Block time varies by chain**: Arbitrum ~0.25s, Sonic ~1s, Ethereum/L2s ~2s. The `DEFAULT_PAST_BLOCK_OFFSET = 100` targets ~200s. For fast chains, increase the offset to get ~1000s of history.
 
-3. **timeDelta fallback is inaccurate**: For chains without Impermax/Tarot borrowables, `timestamp` stays 0 and timeDelta falls back to `(blockOffset) * 2`. This assumes 2s blocks — wrong for Arbitrum/Sonic. Fix: fetch past block timestamp with `web3EthCall(chain, 'getBlock', [pastBlockNumber, false])` for chains with `!conf.borrowables.length`.
+3. **Historical timestamps**. Reuse the past block timestamp already loaded by `callChain` for chains without borrowables.
 
 4. **X96 fixed-point math**: Some protocols use Q96 (2^96) fixed-point for exchange rates. Convert with: `value * amount / (2n ** 96n)`.
 

@@ -467,10 +467,10 @@ export const CHAIN_CONF: {
       vaults: ['0xa2754543f69dC036764bBfad16d2A74F5cD15667'],
     },
     rpcUrls: [
-      'https://eth.drpc.org',
-      'https://1rpc.io/eth',
       'https://ethereum-rpc.publicnode.com',
+      'https://ethereum.public.blockpi.network/v1/rpc/public',
       'https://mainnet.gateway.tenderly.co',
+      'https://eth.drpc.org',
     ],
     chainId: 1,
     assets: {

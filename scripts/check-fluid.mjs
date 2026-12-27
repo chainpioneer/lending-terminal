@@ -50,9 +50,9 @@ try {
         const dexes = Object.fromEntries(Object.entries(fixture.dexes).map(([address, data]) =>
           [address, decode(dexAbi, 'getDexEntireData', [data])[0].toObject(true)]));
         const resolver = new Contract(CHAIN_CONF.MAINNET.fluid.vaultResolver, vaultAbi);
-        assert.equal(resolver.positionsNftIdOfUser(raw[0][0].owner).name, 'positionsNftIdOfUser');
-        assert.equal(resolver.positionByNftId(4223n).params[0], 4223n);
-        assert.deepEqual([...decode(vaultAbi, 'positionsNftIdOfUser', [fixture.empty])[0]], []);
+        assert.equal(resolver.positionsByUser(raw[0][0].owner).name, 'positionsByUser');
+        const byUser = decode(vaultAbi, 'positionsByUser', [fixture.positions.map(p => p[0]), fixture.positions.map(p => p[1])]);
+        const emptyUser = decode(vaultAbi, 'positionsByUser', [[], []]);
         const dexResolver = new Contract(CHAIN_CONF.MAINNET.fluid.dexResolver, dexAbi);
         assert.equal(dexResolver.getDexEntireData(Object.keys(dexes)[0]).name, 'getDexEntireData');
         const vaults = [...fixture.positions, vault24Fixture.position].map(([,v]) =>
@@ -164,8 +164,7 @@ try {
             const balance = !withLending ? 0n : call.params[1] === wallet ? underlying[index] : index === 0 ? 50000000n : 0n;
             return decode(lendingAbi, 'getUserPosition', [[balance*8n/10n,balance,999999999n,0n]])[0];
           }
-          if (call.name === 'positionsNftIdOfUser') return call.params[0] === wallet ? raw.map(p => p[0].nftId) : [];
-          if (call.name === 'positionByNftId') return raw.find(p => p[0].nftId === call.params[0]);
+          if (call.name === 'positionsByUser') return call.params[0] === wallet ? byUser : emptyUser;
           if (call.name === 'getVaultEntireData') return vaults.find(v => v.vault === call.params[0]) ?? null;
           if (call.name === 'getDexEntireData') return dexes[call.params[0]];
           if (call.name === 'ethBalance') return chain === Chains.MAINNET && call.params[0] === wallet ? 10n**18n : 0n;
@@ -216,13 +215,16 @@ try {
           assert.ok(result.goodPools.every((p,i,all) => !i || p.aprNew <= all[i-1].aprNew));
           close(Number(result.totalDeposited), Number(positions.reduce((sum,p) => sum+p.equity,0).toFixed(2)));
           close(result.netDailyEarningsUsd, positions.reduce((sum,p) => sum+p.daily,0));
-          const fluidBatches = recordedCalls.filter(b => b.calls.some(c => /positionsNftIdOfUser|positionByNftId|getDexEntireData|getVaultEntireData/.test(c.name)));
-          assert.equal(fluidBatches.length, 4);
+          const fluidBatches = recordedCalls.filter(b => b.calls.some(c => /positionsByUser|getDexEntireData|getVaultEntireData/.test(c.name)));
+          assert.equal(fluidBatches.length, 3);
+          assert.equal(recordedCalls.filter(b => b.chain === Chains.MAINNET).length, 4);
+          assert.equal(fluidBatches[0].calls.filter(c => c.name === 'positionsByUser').length, 2);
+          assert.deepEqual(fluidBatches[1].calls.map(c => c.params[0]), [vault24Data[1].vault]);
           assert.ok(fluidBatches.every(b => b.chain === Chains.MAINNET && b.block === 100000));
           const calls = fluidBatches.flatMap(b => b.calls);
           assert.equal(calls.filter(c => c.name === 'getFTokenDetails').length, 6);
           assert.equal(calls.filter(c => c.name === 'getUserPosition').length, 12);
-          assert.deepEqual(calls.filter(c => c.name === 'getVaultEntireData').map(c => c.params[0]), [vault24Data[1].vault]);
+          assert.equal(calls.filter(c => c.name === 'getVaultEntireData').length, 1);
           assert.equal(calls.filter(c => c.name === 'getDexEntireData').length, Object.keys(dexes).length);
           // With all borrowables disabled, every configured token must still be queried once per wallet.
           for (const [chain, conf] of Object.entries(CHAIN_CONF)) {

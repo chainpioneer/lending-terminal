@@ -2,6 +2,8 @@
 
 Start with one real market and a reproducible position. Explain which number is missing from other trackers and how this integration calculates it.
 
+**Integrations must not increase the number of RPC requests per portfolio load.** Reuse existing results and add contract reads to the existing Multicall3 batches (`call1`–`call4`) at the correct block. Do not add standalone RPC calls, extra batches or per-wallet requests. Verify the request count before and after the change with the same wallets and networks.
+
 ## Another market on an existing integration
 
 1. Add the market/vault/reserve to the appropriate chain in [`CHAIN_CONF`](src/constants/constants.ts). Use the address casing returned by contracts: several lookups are case-sensitive.

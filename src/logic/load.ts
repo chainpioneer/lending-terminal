@@ -236,7 +236,7 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
     const fluidResolver = conf.fluid ? new Contract(conf.fluid.vaultResolver, fluidVaultResolverAbi) : undefined
     const fluidUsers = [...new Map(users.map((user) => [user.toLowerCase(), user])).values()]
     const fluidCall1Index = calls1.length
-    if (fluidResolver) calls1.push(...fluidUsers.map((user) => fluidResolver.positionsNftIdOfUser(user)))
+    if (fluidResolver) calls1.push(...fluidUsers.map((user) => fluidResolver.positionsByUser(user)))
     const lendingIndex = calls1.length
     if (conf.fluid) calls1.push(...fluidLendingCalls(conf.fluid, fluidUsers))
     console.log('calling call1', chain)
@@ -326,29 +326,34 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
       })
     }
 
-    const fluidCall2Index = calls2.length
-    const fluidNfts = fluidResolver
-      ? fluidUsers.flatMap((user, i) => (call1Data[fluidCall1Index + i] as bigint[]).map((id) => ({ id, user })))
-      : []
-    if (fluidResolver) calls2.push(...fluidNfts.map(({ id }) => fluidResolver.positionByNftId(id)))
+    const fluidPositionData: FluidPositionData[] = []
+    const fluidVaults = new Map<string, VaultData>()
+    const fluidVaultIndex = calls2.length
+    if (conf.fluid && fluidResolver) {
+      const { vaults: configuredVaults } = conf.fluid
+      fluidUsers.forEach((owner, i) => {
+        const [positions, vaults]: [FluidPositionData[0][], VaultData[]] = call1Data[fluidCall1Index + i]
+        if (positions.length !== vaults.length) throw new Error('Mismatched Fluid positions and vaults')
+        positions.forEach(({ nftId, supply, borrow }, j) => {
+          const vault = vaults[j]
+          fluidPositionData.push([{ nftId, owner, supply, borrow }, vault])
+          if (supply || borrow || configuredVaults.includes(vault.vault)) fluidVaults.set(vault.vault, vault)
+        })
+      })
+      for (const address of configuredVaults) {
+        if (!fluidVaults.has(address)) calls2.push(fluidResolver.getVaultEntireData(address))
+      }
+    }
     console.log('calling call2', chain)
 
-    const call2Data = await callWithTimeout(chain, calls2, currentBlockNumber)
-    const fluidPositionData: FluidPositionData[] = call2Data
-      .slice(fluidCall2Index)
-      .map(([position, vault], i) => [
-        { nftId: position.nftId, owner: fluidNfts[i].user, supply: position.supply, borrow: position.borrow },
-        vault,
-      ])
-    // NFT responses already contain the complete vault data for this block.
-    const fluidVaults = new Map<string, VaultData>()
-    for (const [position, vault] of fluidPositionData) {
-      if (position.supply || position.borrow) fluidVaults.set(vault.vault, vault)
+    // Only the configured vault quotes are optional. Positions and other protocols must succeed.
+    const call2Data =
+      calls2.length > fluidVaultIndex
+        ? await tryWithTimeout(chain, calls2, currentBlockNumber, undefined, undefined, fluidVaultIndex)
+        : await callWithTimeout(chain, calls2, currentBlockNumber)
+    for (const vault of call2Data.slice(fluidVaultIndex) as (VaultData | null)[]) {
+      if (vault) fluidVaults.set(vault.vault, vault)
     }
-    const marketCalls =
-      conf.fluid?.vaults
-        .filter((address) => !fluidVaults.has(address))
-        .map((address) => fluidResolver!.getVaultEntireData(address)) ?? []
     console.log('calling call2: success', chain)
 
     // === Build call3: second borrowable underlyings, vault historical state ===
@@ -454,18 +459,13 @@ export default async function load(users: string[], onChainDone?: (chain: Chains
     }
 
     console.log('calling call3', chain)
-    const [call3Data, marketData] = await Promise.all([
-      tryWithTimeout(chain, calls3, pastBlockNumber, undefined, '0xcA11bde05977b3631167028862bE2a173976CA11'),
-      marketCalls.length
-        ? tryWithTimeout(chain, marketCalls, currentBlockNumber).catch((error) => {
-            console.warn('Could not load additional Fluid markets', error)
-            return []
-          })
-        : [],
-    ])
-    for (const vault of marketData as (VaultData | null)[]) {
-      if (vault) fluidVaults.set(vault.vault, vault)
-    }
+    const call3Data = await tryWithTimeout(
+      chain,
+      calls3,
+      pastBlockNumber,
+      undefined,
+      '0xcA11bde05977b3631167028862bE2a173976CA11',
+    )
 
     console.log('calling call3 success', chain)
 

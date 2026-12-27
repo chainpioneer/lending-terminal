@@ -5,15 +5,22 @@ import type { AssetStats, Deposit } from '../types'
 import { getAssetPrice } from './assetPrices'
 import type { LoadContext } from './loadContext'
 
-// Both resolver methods return the same VaultEntireData tuple.
+const positionOutputs = resolverAbi.find((method) => method.name === 'positionByNftId')!.outputs
 export const fluidVaultResolverAbi = [
   ...resolverAbi,
+  {
+    name: 'positionsByUser',
+    type: 'function',
+    stateMutability: 'view',
+    inputs: [{ name: 'user_', type: 'address' }],
+    outputs: positionOutputs.map((output) => ({ ...output, type: 'tuple[]' })),
+  },
   {
     name: 'getVaultEntireData',
     type: 'function',
     stateMutability: 'view',
     inputs: [{ name: 'vault_', type: 'address' }],
-    outputs: [resolverAbi.find((method) => method.name === 'positionByNftId')!.outputs[1]],
+    outputs: [positionOutputs[1]],
   },
 ]
 
